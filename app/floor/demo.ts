@@ -50,7 +50,6 @@ const SAYS = [
   "One more pass over the error paths, then I'm done.",
 ];
 
-const MAX_BUILDING = 4;
 const DONE_KEPT = 40;
 
 interface Sim {
@@ -66,7 +65,8 @@ const pick = <T,>(xs: T[]): T => xs[Math.floor(Math.random() * xs.length)];
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 /** The simulation, steppable by hand (tests) — startDemo() below runs it on a timer. */
-export function createDemo(emit: (ev: FloorEvent) => void) {
+/** `crowd` is how many benches the demo keeps busy at once (the page's `?demo=N`). */
+export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
   const tasks: FloorTask[] = [];
   const sim = new Map<string, Sim>();
   const features: (FloorFeature & { ship: number })[] = [];
@@ -144,7 +144,14 @@ export function createDemo(emit: (ev: FloorEvent) => void) {
     return f;
   };
 
-  const planNext = () => addFeature(PLANS[(nFeature - 1 + PLANS.length) % PLANS.length], "queued", true);
+  // The next plan in rotation that isn't already on the floor — the timeline
+  // names features, so two live ones must not share a name.
+  const planNext = () => {
+    const live = new Set(features.filter((f) => !f.shippedAt).map((f) => f.name));
+    const from = (nFeature - 1 + PLANS.length) % PLANS.length;
+    const plan = Array.from({ length: PLANS.length }, (_, i) => PLANS[(from + i) % PLANS.length]).find((p) => !live.has(p.name));
+    return addFeature(plan ?? { ...PLANS[from], name: `${PLANS[from].name} ${nFeature + 1}` }, "queued", true);
+  };
 
   const snapshot = (): FloorSnapshot => {
     for (const f of features) {
@@ -288,14 +295,14 @@ export function createDemo(emit: (ev: FloorEvent) => void) {
   function tick() {
     // Keep the queue from running dry between ships, so there's always a bench in use.
     const armed = features.filter((f) => f.autopilot && !f.shippedAt);
-    if (armed.length < 4 && tasks.filter((t) => t.phase === "queued").length < 2) planNext();
+    if (armed.length < (crowd > 4 ? 6 : 4) && tasks.filter((t) => t.phase === "queued").length < Math.max(2, crowd / 2)) planNext();
     for (const f of features) {
       if (!f.autopilot || f.shippedAt) continue;
       const mine = tasks.filter((t) => t.featureId === f.id);
       if (mine.length && mine.every((t) => t.phase === "done")) stepShip(f);
     }
     for (const t of tasks) {
-      if (tasks.filter((x) => x.phase === "building").length >= MAX_BUILDING) break;
+      if (tasks.filter((x) => x.phase === "building").length >= crowd) break;
       const f = features.find((x) => x.id === t.featureId);
       if (t.phase !== "queued" || !f?.autopilot) continue;
       op("START", `task=${t.id} "${t.title}" model=${t.model} feature="${f.name}"`, { taskId: t.id, feature: f.name });
@@ -339,8 +346,8 @@ export function createDemo(emit: (ev: FloorEvent) => void) {
 }
 
 /** Run the demo on a timer. Returns the stop function. */
-export function startDemo(emit: (ev: FloorEvent) => void, tickMs = 1100): () => void {
-  const demo = createDemo(emit);
+export function startDemo(emit: (ev: FloorEvent) => void, tickMs = 1100, crowd = 4): () => void {
+  const demo = createDemo(emit, crowd);
   const iv = setInterval(demo.tick, tickMs);
   return () => clearInterval(iv);
 }

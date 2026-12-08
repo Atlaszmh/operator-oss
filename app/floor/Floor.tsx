@@ -141,16 +141,19 @@ function useWalk(x: number, y: number) {
   return walk;
 }
 
-function Worker({ task, x, y, hat, bubble, busy, selected, onClick }: {
-  task: FloorTask; x: number; y: number; hat: string; bubble: string; busy: boolean; selected: boolean; onClick: () => void;
+function Worker({ task, x, y, row, hat, bubble, atStation, busy, selected, onClick }: {
+  task: FloorTask; x: number; y: number; row?: number; hat: string; bubble: string; atStation: boolean;
+  busy: boolean; selected: boolean; onClick: () => void;
 }) {
   const walk = useWalk(x, y);
   const cls = `fl-ent fl-worker${walk.on ? " walking" : busy ? " working" : ""}${walk.flip ? " flip" : ""}${task.asking ? " asking" : ""}${selected ? " sel" : ""}`;
+  const tag = task.key.split("-").pop();
   return (
-    <button className={cls} style={at(x, y)} onClick={stop(onClick)} title={`${task.key} · ${task.title}`}>
+    <button className={cls} style={{ ...at(x, y), zIndex: 6 + (row ?? 0) }} onClick={stop(onClick)} title={`${task.key} · ${task.title}`}>
       <span className="fl-sprite"><Person hat={hat} body={AGENT_COLOR[task.agent] ?? AGENT_COLOR.claude} /></span>
-      <span className="fl-tag">{task.key.split("-").pop()}</span>
-      <span className={`fl-bubble${task.asking ? " ask" : ""}`}>{bubble}</span>
+      <span className="fl-tag">{tag}</span>
+      {/* At a station the bubble is a line in the station's list instead (see the page). */}
+      {!atStation && <span className={`fl-bubble${task.asking ? " ask" : ""}`}>{bubble}</span>}
     </button>
   );
 }
@@ -376,6 +379,7 @@ export default function Floor() {
   const [fit, setFit] = useState({ s: 1, x: 0, y: 0 });
   const stage = useRef<HTMLDivElement>(null);
   const fxSeq = useRef(0);
+  const crowd = useRef(4);
 
   // Follow Operator's theme, and honour ?demo=1 (after mount — the server
   // render can't see either).
@@ -384,7 +388,12 @@ export default function Floor() {
       const theme = JSON.parse(localStorage.getItem(LS) || "{}")?.appearance?.theme;
       if (theme) document.documentElement.setAttribute("data-theme", theme);
     } catch { /* default theme */ }
-    if (new URLSearchParams(window.location.search).get("demo")) setDemo(true);
+    // ?demo=1 is the ordinary demo; ?demo=9 keeps nine benches busy at once.
+    const n = new URLSearchParams(window.location.search).get("demo");
+    if (n) {
+      crowd.current = Number(n) > 1 ? Math.min(12, Math.floor(Number(n))) : 4;
+      setDemo(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -406,7 +415,7 @@ export default function Floor() {
     setSel(null);
     setFx([]);
     setFilter(null);
-    if (demo) return startDemo(onEvent);
+    if (demo) return startDemo(onEvent, 1100, crowd.current);
     setConn("connecting");
     const es = new EventSource("/api/floor");
     es.onopen = () => setConn("live");
@@ -583,10 +592,23 @@ export default function Floor() {
             const say = st.live[w.task.id]?.say;
             const bubble = w.task.asking ? "❓ needs your answer" : w.act ? w.act.title : say ? `💭 ${say}` : "💭 thinking…";
             return (
-              <Worker key={w.task.id} task={w.task} x={w.x} y={w.y} hat={colorOf(w.task)} bubble={bubble} busy={!!w.act && !w.act.done}
+              <Worker key={w.task.id} task={w.task} x={w.x} y={w.y} row={w.row} hat={colorOf(w.task)} bubble={bubble} atStation={!!w.station} busy={!!w.act && !w.act.done}
                 selected={isSel(w.task.id)} onClick={() => setSel({ kind: "task", id: w.task.id })} />
             );
           })}
+          {/* Each station's list: what everyone standing there is doing, a line
+              apiece — bubbles over the workers themselves would cover each other. */}
+          {[...scene.workers].sort((a, b) => a.task.id.localeCompare(b.task.id)).map((w) => w.bubble && (
+            <button
+              key={w.task.id} className={`fl-bubble line${isSel(w.task.id) ? " sel" : ""}`} style={{ left: w.bubble.x, top: w.bubble.y }}
+              title={w.bubble.more ? "Everyone at this station" : `${w.task.key} · ${w.task.title}`}
+              onClick={stop(() => setSel(w.bubble?.more
+                ? { kind: "tasks", title: `At the ${STATIONS[w.station!].name.toLowerCase()}`, ids: scene.workers.filter((x) => x.station === w.station).map((x) => x.task.id) }
+                : { kind: "task", id: w.task.id }))}
+            >
+              {w.bubble.more ? `+${w.bubble.more} more here` : <>{w.bubble.tagged && <b>{w.task.key.split("-").pop()}</b>}{w.act?.title ?? "…"}</>}
+            </button>
+          ))}
           {scene.workers.flatMap((w) => w.subs.map((s) => (
             <button key={s.act.id} className={`fl-ent fl-sub${sel?.kind === "sub" && sel.actId === s.act.id ? " sel" : ""}`} style={at(s.x, s.y)}
               title={`Sub-agent of ${w.task.key}: ${subagentName(s.act)}`} onClick={stop(() => setSel({ kind: "sub", taskId: w.task.id, actId: s.act.id }))}>

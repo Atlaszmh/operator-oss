@@ -292,6 +292,15 @@ export interface WorkerPos {
   y: number;
   act?: FloorAct; // the call it's showing in its bubble (fresh enough to matter)
   subs: { act: FloorAct; x: number; y: number }[];
+  station?: Exclude<Station, "bench">; // set while it is away from its bench
+  row?: number; // at a crowded station: 0 = back row, 1 = the row in front
+  // At a station, bubbles don't float over each worker — they would cover one
+  // another — they stack as one list on the wall above the station. `x`/`y`
+  // are this worker's line in SCENE coordinates (fixed to the station, so it
+  // doesn't fly around while the worker walks over); `tagged` prefixes its
+  // task number when it shares the list; `more` turns the line into "+N more";
+  // null hides it (it's behind that "+N more").
+  bubble?: { x: number; y: number; tagged: boolean; more?: number } | null;
 }
 export type FeatureStatus = "plan" | "queued" | "building" | "landed" | "pr" | "parked" | "shipped";
 export interface PalletPos {
@@ -349,6 +358,11 @@ const hash = (id: string) => {
 // teleports home between every `grep` reads as jitter, not work.
 const DWELL_MS = 3500;
 const BENCH_CAP = 12;
+// A station's bubble list: this many lines fit between the workers' heads and
+// the top of the wall; past that the last line reads "+N more".
+const STATION_LINES = 5;
+const STATION_LINE_H = 17;
+const STATION_ROW_DY = 26;
 const SHIP_QUIET_MS = 20 * 60_000;
 
 export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: Record<string, Live>, ops: FloorOp[], now: number): Scene {
@@ -399,6 +413,7 @@ export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: 
   const cellH = (H - 18 - top) / rows;
   const benches: BenchCell[] = [];
   const workers: WorkerPos[] = [];
+  const away: Record<Exclude<Station, "bench">, WorkerPos[]> = { library: [], terminal: [], comms: [] };
   for (let i = 0; i < cols * rows; i++) {
     const cx = 296 + cellW * ((i % cols) + 0.5);
     const cy = top + cellH * (Math.floor(i / cols) + 0.5);
@@ -411,12 +426,51 @@ export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: 
     const last = [...acts].reverse().find((a) => !isSubagent(a.title));
     const fresh = last && (!last.done || now - last.at < DWELL_MS) ? last : undefined;
     const st = fresh && !task.asking ? stationFor(fresh.title) : "bench";
-    const pos = st === "bench" ? { x: cx - 70, y: cy - 24 } : { x: STATIONS[st].x + 10 + (hash(task.id) % 5) * 28, y: WALL + 2 };
     const subs = acts
       .filter((a) => isSubagent(a.title) && !a.done)
       .slice(0, 4)
       .map((act, j) => ({ act, x: cx - 26 + j * 26, y: cy + 40 }));
-    workers.push({ task, ...pos, act: fresh, subs });
+    if (st === "bench") workers.push({ task, x: cx - 70, y: cy - 24, act: fresh, subs });
+    else away[st].push({ task, x: 0, y: 0, act: fresh, subs });
+  }
+
+  // Everyone at a station gets a spot of their own. Each worker prefers a slot
+  // derived from its id and takes the next free one if that's occupied, so two
+  // can never stand on top of each other and nobody shuffles sideways just
+  // because someone else left. Up to five stand in a row; more than that and
+  // they close up into two staggered rows.
+  for (const key of Object.keys(away) as (keyof typeof away)[]) {
+    const group = away[key].sort((a, b) => a.task.id.localeCompare(b.task.id));
+    if (!group.length) continue;
+    const crowded = group.length > 5;
+    const perRow = crowded ? 6 : 5;
+    const slots = crowded ? 12 : 5; // BENCH_CAP workers at most, so 12 always fits
+    const gap = crowded ? 25 : 32;
+    const taken = new Set<number>();
+    const placed = group
+      .map((w) => {
+        let s = hash(w.task.id) % slots;
+        while (taken.has(s)) s = (s + 1) % slots;
+        taken.add(s);
+        return { w, s };
+      })
+      .sort((a, b) => a.s - b.s);
+    // The bubble list reads top-to-bottom in the order the workers stand
+    // left-to-right, anchored to the station's left edge.
+    const lines = Math.min(placed.length, STATION_LINES);
+    const overflow = placed.length - lines;
+    placed.forEach(({ w, s }, i) => {
+      const row = Math.floor(s / perRow);
+      w.x = STATIONS[key].x + 5 + (s % perRow) * gap + (row ? 10 : 0);
+      w.y = WALL + 2 + row * STATION_ROW_DY;
+      w.row = row;
+      w.station = key;
+      const at = (line: number) => ({ x: STATIONS[key].x + 3, y: WALL - 19 - (lines - 1 - line) * STATION_LINE_H });
+      if (i < lines - (overflow ? 1 : 0)) w.bubble = { ...at(i), tagged: placed.length > 1 };
+      else if (i === lines - 1) w.bubble = { ...at(i), tagged: false, more: overflow + 1 };
+      else w.bubble = null;
+      workers.push(w);
+    });
   }
   if (atBench.length > BENCH_CAP)
     chips.push({ id: "bench", x: 842, y: 132, label: `+${atBench.length - BENCH_CAP}`, title: "Also at work", taskIds: atBench.map((t) => t.id) });

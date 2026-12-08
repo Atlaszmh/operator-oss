@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { floorPhase, parseTrace, type FloorEvent, type PhaseInput } from "@/lib/floor";
+import { floorPhase, parseTrace, type FloorEvent, type FloorTask, type PhaseInput } from "@/lib/floor";
 import { trace, recentTraces, subscribeTrace } from "@/lib/trace";
-import { EMPTY, apply, describeOp, layoutScene, stationFor, isSubagent, type FloorState } from "@/app/floor/model";
+import { EMPTY, WALL, apply, describeOp, layoutScene, stationFor, isSubagent, type FloorState } from "@/app/floor/model";
 import { createDemo } from "@/app/floor/demo";
 
 const row = (over: Partial<PhaseInput> = {}): PhaseInput => ({
@@ -99,6 +99,55 @@ describe("workers and stations", () => {
     expect(isSubagent("🤖 Subagent: map the call sites")).toBe(true);
     expect(isSubagent("⚙ Agent")).toBe(true);
     expect(isSubagent("⚙ AgentThing")).toBe(false);
+  });
+});
+
+describe("several workers at one station", () => {
+  const task = (id: string): FloorTask => ({
+    id, key: `CH-T${id}`, projectId: "p", featureId: null, title: id, description: "", priority: "med", status: "in_progress",
+    phase: "building", asking: false, agent: "claude", model: null, outcome: "", blocked: "", retryAt: 0, attempts: 0,
+    merged: false, prUrl: "", since: 0,
+  });
+  // Everyone mid-`npm test`, so everyone is at the terminals.
+  const atTerminals = (n: number) => {
+    const tasks = Array.from({ length: n }, (_, i) => task(String(i + 1)));
+    const live = Object.fromEntries(tasks.map((t) => [t.id, { say: "", acts: [{ id: `a${t.id}`, title: "❯ npm test", detail: "", done: false, err: false, at: Date.now() }] }]));
+    return layoutScene(tasks, [], live, [], Date.now()).workers;
+  };
+
+  it("never stands two of them on the same spot, at any head-count", () => {
+    for (let n = 1; n <= 12; n++) {
+      const spots = atTerminals(n).map((w) => `${w.x},${w.y}`);
+      expect(new Set(spots).size).toBe(n);
+    }
+  });
+
+  it("stacks their bubbles as one list, a line each, labelled once it is shared", () => {
+    const alone = atTerminals(1);
+    expect(alone[0].bubble).toMatchObject({ tagged: false });
+
+    const three = atTerminals(3);
+    expect(three.every((w) => w.bubble?.tagged)).toBe(true);
+    // One column on the wall: same x, a line-height apart, all above the floor.
+    expect(new Set(three.map((w) => w.bubble!.x)).size).toBe(1);
+    const ys = three.map((w) => w.bubble!.y).sort((a, b) => a - b);
+    expect(ys[1] - ys[0]).toBe(17);
+    expect(ys[2] - ys[1]).toBe(17);
+    expect(ys[2] + 16).toBeLessThanOrEqual(WALL);
+    // …in the order the workers stand, leftmost on top.
+    const byX = [...three].sort((a, b) => a.x - b.x);
+    expect(byX.map((w) => w.bubble!.y)).toEqual(ys);
+  });
+
+  it("closes up into two rows past five, and folds the overflow into a +N line", () => {
+    const eight = atTerminals(8);
+    expect(new Set(eight.map((w) => w.row)).size).toBe(2);
+    const lines = eight.filter((w) => w.bubble);
+    expect(lines).toHaveLength(5);
+    expect(lines.filter((w) => w.bubble!.more).map((w) => w.bubble!.more)).toEqual([4]); // 4 named + "+4 more" = 8
+    // Five lines, five different heights, none off the top of the scene.
+    expect(new Set(lines.map((w) => w.bubble!.y)).size).toBe(5);
+    expect(Math.min(...lines.map((w) => w.bubble!.y))).toBeGreaterThanOrEqual(0);
   });
 });
 

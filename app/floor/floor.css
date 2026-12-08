@@ -162,6 +162,13 @@
 .fl-bubble{position:absolute; left:4px; bottom:calc(100% + 5px); max-width:176px; padding:4px 7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none;
   font:500 10px/1.25 var(--mono); color:#10151d; background:#f4f7fb; border-radius:8px 8px 8px 2px; box-shadow:0 3px 10px rgba(0,0,0,.5); animation:fl-pop .25s ease-out;}
 .fl-bubble.ask{background:#ff6a45; color:#fff;}
+/* One line of a station's stacked list (model.ts places it on the wall, in
+   scene coordinates): compact, clickable, and no wider than the station, so
+   two stations' lists can't run into each other. */
+.fl-bubble.line{bottom:auto; z-index:9; max-width:164px; padding:2px 6px; font-size:9.5px; line-height:12px; text-align:left; border-radius:5px; pointer-events:auto; transition:top .25s ease;}
+.fl-scene .fl-bubble.line:hover{background:#fff;}
+.fl-bubble.line.sel{outline:2px solid #4d8cff;}
+.fl-bubble.line b{margin-right:5px; padding:0 3px; border-radius:2px; font-size:8.5px; color:#f4f7fb; background:#10151d;}
 .fl-bubble.staff{display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; width:max-content; max-width:150px; white-space:normal; background:#dfe8f5;}
 .fl-bubble.r{left:auto; right:4px; border-radius:8px 8px 2px 8px;}
 .fl-sub{width:23px; height:33px; z-index:5; animation:fl-scurry 1.5s ease-in-out infinite;}
