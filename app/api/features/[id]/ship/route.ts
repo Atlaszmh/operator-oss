@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getFeature, getProject, featureUnfinishedTasks } from "@/lib/store";
 import { shipFeature, summarizeSync } from "@/lib/featureSync";
+import { trace } from "@/lib/trace";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 900;
@@ -70,6 +71,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           });
           return;
         }
+
+        // Autopilot traces its own ships (lib/autopilot.ts); this is the same
+        // line for one a human clicked, so the timeline has every landing.
+        if (!res.alreadyMerged) trace("ship", `SHIPPED feature="${feature.name}" into ${res.targetBranch ?? project.branch} (by hand)`);
 
         const { synced, chained, published } = { synced: res.synced, chained: res.chained, published: { pushed: res.pushed, note: res.pushNote } };
         const syncNote = summarizeSync(synced);

@@ -471,6 +471,11 @@ export default function Orchestrator() {
             <button className="tb-btn" onClick={() => o.setAppearanceOpen((t) => !t)} title="Appearance">{Icon.sliders()} Appearance</button>
           </div>
 
+          {/* The Floor is its own page (app/floor) with its own stream, so this is
+              a plain link rather than a view of this shell. */}
+          <a className="tb-icon" href="/floor" title="The Floor — watch the whole fleet work, as a warehouse" aria-label="The Floor">
+            {Icon.archive()}
+          </a>
           <button
             className={`tb-icon${o.view === "insights" ? " on" : ""}`}
             title="Insights — spend, tokens, tasks shipped, code merged" aria-label="Insights"

@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { WORKTREES_DIR } from "./config";
 import { withRepoLock } from "./repoLock";
+import { trace } from "./trace";
 
 const run = promisify(execFile);
 
@@ -619,6 +620,8 @@ export async function commitWorktree(worktreePath: string, message: string): Pro
       "--no-verify",
     ]);
   }
+  // A task's worktree directory is named for its task id (ensureWorktree).
+  trace("git", `COMMIT task=${path.basename(worktreePath)} "${message.split("\n")[0].slice(0, 120)}"`);
   return true;
 }
 
@@ -838,7 +841,7 @@ export async function landBranch(input: {
   // so a subsequent round shows only changes made after this merge.
   const mergedSha = (await git(repoPath, ["rev-parse", workBranch]).catch(() => "")) || undefined;
 
-  return withRepoLock(repoPath, async () => {
+  const res: MergeResult = await withRepoLock(repoPath, async () => {
     // Recover a repo stranded mid-merge by a prior crash: an unfinished merge in
     // the MAIN tree leaves MERGE_HEAD set and the tree "dirty", which would
     // otherwise block EVERY future merge on the dirty check below. Aborting
@@ -894,6 +897,10 @@ export async function landBranch(input: {
     const stats = await mergeLineStats(repoPath);
     return { ok: true, targetBranch: target, committed, mergedSha, ...(stats ?? {}) };
   });
+  // Every landing — a task, a feature ship, a catch-up — funnels through here,
+  // so this one line puts all of them on the timeline, hand-clicked ones included.
+  if (res.ok && !res.alreadyMerged) trace("git", `MERGE ${workBranch} → ${res.targetBranch}`);
+  return res;
 }
 
 // ---------- LLM-assisted conflict resolution ----------

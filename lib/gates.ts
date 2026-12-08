@@ -189,6 +189,10 @@ async function diffText(project: Project, task: Task, baseBranch: string): Promi
  */
 export async function runGate(task: Task, project: Project, feature: Feature | undefined): Promise<GateVerdict> {
   const t0 = Date.now();
+  // Phase starts are timeline-worthy too: without them a gate is silent from
+  // TURN-END until its verdict, which is minutes in which the Floor view (and
+  // anyone reading the log) can't tell tests from review.
+  if (project.test_command) trace("gate", `TESTS-START task=${task.id} ${project.test_command}`);
   const tests = await runTests(project, task);
   const testsLabel = !tests.ran
     ? "skipped (no test command)"
@@ -262,6 +266,7 @@ export async function runGate(task: Task, project: Project, feature: Feature | u
   });
 
   const r0 = Date.now();
+  trace("gate", `REVIEW-START task=${task.id} tests ${testsLabel}`);
   let raw: string;
   try {
     raw = await reviewTask(prompt, task.worktree_path || project.repo_path);

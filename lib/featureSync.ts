@@ -4,6 +4,7 @@ import { buildFeatureConflictTaskPrompt, buildTaskLandConflictPrompt } from "./a
 import { runFeatureGate, featureGateFailure } from "./gates";
 import { resolveFeatures } from "./features";
 import { hasTurn } from "./abort";
+import { trace } from "./trace";
 import type { Feature, FeatureWithCounts, Project, Task } from "./types";
 
 /**
@@ -511,7 +512,26 @@ export async function shipFeature(
   feature: Feature,
   opts: { force?: boolean; step?: ShipStepRunner } = {}
 ): Promise<ShipFeatureResult> {
-  const step = opts.step ?? runDirect;
+  const res = await shipSteps(project, feature, opts);
+  // The steps announce themselves as they start; without this a ship that stops
+  // at a red gate or a conflict just goes quiet, and reads as still shipping.
+  if (!res.ok) trace("ship", `SHIP-FAILED feature="${feature.name}" — ${(res.error ?? "unknown error").split("\n")[0].slice(0, 200)}`);
+  return res;
+}
+
+async function shipSteps(
+  project: Project,
+  feature: Feature,
+  opts: { force?: boolean; step?: ShipStepRunner }
+): Promise<ShipFeatureResult> {
+  const inner = opts.step ?? runDirect;
+  // Every step goes on the timeline whoever asked for the ship (the button or
+  // autopilot) — a ship is minutes of gate + merge + catch-ups that otherwise
+  // print nothing until SHIPPED.
+  const step: ShipStepRunner = (key, label, fn) => {
+    trace("ship", `SHIP-STEP feature="${feature.name}" ${key} — ${label}`);
+    return inner(key, label, fn);
+  };
   const empty = { synced: [], chained: [], pushed: false, pushNote: "" };
 
   // Prove the ASSEMBLED branch runs before it touches the project branch. Every

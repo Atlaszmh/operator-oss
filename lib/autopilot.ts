@@ -1082,6 +1082,7 @@ async function maybeOpenPr(project: Project, feature: Feature): Promise<void> {
 
   if (res.ok && res.url) {
     updateFeature(feature.id, { pr_url: res.url });
+    trace("autopilot", `PR-OPENED feature="${feature.name}" ${res.url}`);
     // The PR is open; on an instance that lets autopilot finish, that is the
     // artifact rather than the stopping point.
     await maybeAutoShip(project, feature.id);

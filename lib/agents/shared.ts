@@ -540,6 +540,7 @@ export function describeToolUse(
       return { title: `☑ Updated todos`, detail: clip(input?.todos), peek: { kind: "todos", items } };
     }
     case "Task":
+    case "Agent": // the same tool under its newer name
       return { title: `🤖 Subagent: ${String(input?.description ?? "task")}`, detail: clip(input?.prompt) };
     default:
       if (name.includes("suggest_task")) return { title: `✦ Suggested a task`, detail: clip(input) };
