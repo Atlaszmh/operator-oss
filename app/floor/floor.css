@@ -33,6 +33,7 @@
 .fl-filters button i{width:8px; height:8px; border-radius:50%; background:var(--pc);}
 .fl-filters button:hover{color:var(--ink);}
 .fl-filters button.on{color:var(--ink); background:var(--row-sel); border-color:var(--line-strong);}
+.fl-filters.some button:not(.on) i{opacity:.35;}
 .fl-stats{margin-left:auto; display:flex; gap:16px;}
 .fl-stat{display:flex; align-items:baseline; gap:5px; font:500 11px var(--mono); color:var(--ink-4); white-space:nowrap;}
 .fl-stat b{font:400 19px/1 var(--fl-stencil); color:var(--ink-4);}
@@ -79,6 +80,18 @@
 /* fixtures */
 .fl-rack{position:absolute; border-radius:4px; background:repeating-linear-gradient(180deg,transparent 0 36px,#2a3442 36px 40px), rgba(255,255,255,.02); box-shadow:inset 0 0 0 1.5px #232c3a;}
 .fl-rack.ghost{background:repeating-linear-gradient(180deg,transparent 0 36px,rgba(42,52,66,.6) 36px 40px); box-shadow:inset 0 0 0 1.5px rgba(35,44,58,.7);}
+/* A rack shelved by feature is a frame around its shelves; each shelf is a name
+   tag over a bay, and the bay carries the boards its boxes stand on. */
+.fl-rack.frame{background:rgba(255,255,255,.02);}
+.fl-rack.bay{border-radius:0; box-shadow:none;}
+.fl-shelf{position:absolute; z-index:2; display:flex; align-items:center; gap:5px; height:13px; text-align:left; font:700 8px/13px var(--mono); letter-spacing:.1em; text-transform:uppercase; color:rgba(203,213,227,.7); white-space:nowrap;}
+.fl-shelf i{flex:none; width:5px; height:5px; border-radius:1px; background:var(--pc, #8fa3bd);}
+.fl-shelf span{min-width:0; overflow:hidden; text-overflow:ellipsis;}
+.fl-shelf em{flex:none; margin-left:auto; font-style:normal; color:rgba(203,213,227,.38);}
+.fl-shelf.more{height:16px; line-height:16px; color:rgba(203,213,227,.5);}
+.fl-scene .fl-shelf:hover, .fl-scene .fl-shelf.sel{color:#fff;}
+/* Fixtures that are placed by what's on them slide when that changes. */
+.fl-mv{transition:top .6s cubic-bezier(.4,.1,.25,1), height .6s cubic-bezier(.4,.1,.25,1);}
 .fl-console{position:absolute; border-radius:6px; background:linear-gradient(180deg,#1d2735,#131a24); box-shadow:inset 0 0 0 1.5px #2b3646, 0 6px 8px rgba(0,0,0,.35);}
 .fl-console::after{content:""; position:absolute; left:8px; right:8px; top:9px; height:5px; background:radial-gradient(circle,#4d8cff 0 2px,transparent 2.6px) 0 0 / 12px 5px repeat-x; animation:fl-blink 1.8s steps(2) infinite;}
 .fl-rig{position:absolute; border:3px solid #36445a; border-bottom:0; border-radius:10px 10px 0 0; background:linear-gradient(180deg,rgba(245,166,35,.06),transparent 75%);}

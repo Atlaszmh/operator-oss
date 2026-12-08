@@ -72,7 +72,7 @@ export const STAFF: Record<StaffId, { name: string; role: string; about: string;
     about:
       "Autopilot's scheduler. Walks every approved plan: starts whatever is ready, un-parks what can retry, hands conflicts to a resolver, and pauses the whole floor when the usage window shuts.",
     x: 118,
-    y: 664,
+    y: 750,
     kinds: ["START", "RESUME", "UNPARK", "USAGE-PAUSED", "USAGE-OK", "STALLED", "CHAIN-START", "CHAIN-FAILED", "CONFLICT-HANDOFF", "PASS-ERROR"],
   },
   tess: {
@@ -268,6 +268,32 @@ export const STATIONS: Record<Exclude<Station, "bench">, { x: number; w: number;
 
 export const PALLET = { x: 1194, y: 178, w: 286, h: 64, gap: 8, cap: 6 };
 
+// RECEIVING's racks, top to bottom: queue, proposals, on hold. The first two
+// are shelved by feature, so each is as tall as its stock and the next starts
+// `gap` below it (its name sits in the gap); `bottom` is where the last one
+// has to end — the dispatch desk is under it.
+export const RECV = { x: 24, w: 252, top: 126, bottom: 708, gap: 32, pad: 6 };
+export const TAG_H = 13; // a shelf's name tag
+export const ROW_H = 40; // one row of boxes
+const PER_ROW = 6;
+const MORE_H = 16; // the "+N more features" line
+
+export interface Rack {
+  id: "queued" | "proposed" | "hold";
+  name: string;
+  y: number;
+  h: number;
+}
+/** One feature's shelf in a rack: its tag at (x, y), `rows` rows of boxes under it. */
+export interface Shelf {
+  id: string;
+  y: number;
+  rows: number; // 0 = the "+N more features" line, which has no boxes of its own
+  featureId: string | null; // null = tasks filed under no feature (or the "+N more" line)
+  label: string;
+  taskIds: string[];
+}
+
 export interface Pos {
   x: number;
   y: number;
@@ -311,6 +337,8 @@ export interface PalletPos {
 }
 export interface Scene {
   boxes: Map<string, Pos>; // tasks that are drawn (the rest sit behind a +N chip)
+  racks: Rack[];
+  shelves: Shelf[];
   benches: BenchCell[];
   workers: WorkerPos[];
   pallets: PalletPos[];
@@ -398,10 +426,74 @@ export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: 
     else if (op.kind === "SHIPPED" || op.kind === "SHIP-FAILED") shipStep.delete(op.feature);
   }
 
-  // RECEIVING
-  fill("queued", "Queued — accepted, not started", by("queued"), 18, grid(30, 146, 6, 40, 40));
-  fill("proposed", "Proposals — suggested by agents, awaiting approval", by("proposed"), 24, grid(30, 322, 6, 40, 40));
-  fill("hold", "On hold", by("hold"), 6, grid(30, 538, 6, 40, 40));
+  // RECEIVING — the queue and the proposals each get a shelf per feature, in
+  // plan order, with the tasks filed under no feature on a last shelf of their
+  // own. Within a shelf, boxes stand in task-number order.
+  type Group = { featureId: string | null; label: string; tasks: FloorTask[] };
+  const planOrder = new Map(features.map((f, i) => [f.id, { i, name: f.name }]));
+  const seq = (t: FloorTask) => Number(/(\d+)$/.exec(t.key)?.[1] ?? 0);
+  const shelved = (list: FloorTask[]): Group[] => {
+    const groups = new Map<string, Group>();
+    for (const t of [...list].sort((a, b) => seq(a) - seq(b) || a.id.localeCompare(b.id))) {
+      const f = t.featureId ? planOrder.get(t.featureId) : undefined;
+      const key = f ? t.featureId! : "";
+      if (!groups.has(key)) groups.set(key, { featureId: key || null, label: f?.name ?? "No feature", tasks: [] });
+      groups.get(key)!.tasks.push(t);
+    }
+    const at = (g: Group) => (g.featureId ? planOrder.get(g.featureId)!.i : Infinity);
+    return [...groups.values()].sort((a, b) => at(a) - at(b));
+  };
+  const need = (groups: Group[]) =>
+    Math.max(ROW_H, groups.reduce((h, g) => h + TAG_H + Math.ceil(g.tasks.length / PER_ROW) * ROW_H, 0));
+
+  const racks: Rack[] = [];
+  const shelves: Shelf[] = [];
+  // Lay a rack's shelves into `budget` px from `y0`; returns the height used.
+  // Every feature gets one row before anyone gets a second; features that
+  // don't fit at all fold into a "+N more features" line.
+  const shelve = (rack: Rack["id"], name: string, what: string, groups: Group[], y0: number, budget: number): number => {
+    const unit = TAG_H + ROW_H;
+    const shown = groups.length * unit <= budget ? groups.length : Math.max(0, Math.floor((budget - MORE_H) / unit));
+    let spare = budget - shown * unit - (shown < groups.length ? MORE_H : 0);
+    let y = y0;
+    for (const g of groups.slice(0, shown)) {
+      let rows = 1;
+      while (rows * PER_ROW < g.tasks.length && spare >= ROW_H) {
+        rows++;
+        spare -= ROW_H;
+      }
+      const id = `${rack}:${g.featureId ?? "loose"}`;
+      shelves.push({ id, y, rows, featureId: g.featureId, label: g.label, taskIds: g.tasks.map((t) => t.id) });
+      fill(id, `${g.label} — ${what}`, g.tasks, rows * PER_ROW, grid(RECV.x + RECV.pad, y + TAG_H + RECV.pad, PER_ROW, 40, ROW_H));
+      y += TAG_H + rows * ROW_H;
+    }
+    if (shown < groups.length) {
+      const rest = groups.slice(shown).flatMap((g) => g.tasks);
+      const n = groups.length - shown;
+      const label = `+${n} more feature${n === 1 ? "" : "s"} · ${rest.length} task${rest.length === 1 ? "" : "s"}`;
+      shelves.push({ id: `${rack}:more`, y, rows: 0, featureId: null, label, taskIds: rest.map((t) => t.id) });
+      y += MORE_H;
+    }
+    const used = Math.max(ROW_H, y - y0);
+    racks.push({ id: rack, name, y: y0, h: used + RECV.pad });
+    return used;
+  };
+
+  // The two racks share one column of floor. Each takes what it needs; when
+  // that's more than there is, each is good for half and the rest goes to
+  // whichever needs it.
+  const HOLD_H = ROW_H + RECV.pad;
+  const room = RECV.bottom - RECV.top - 2 * RECV.gap - 2 * RECV.pad - HOLD_H;
+  const queue = shelved(by("queued"));
+  const proposals = shelved(by("proposed"));
+  const qNeed = need(queue);
+  const qRoom = qNeed + need(proposals) <= room || qNeed <= room / 2 ? qNeed : Math.max(room / 2, room - need(proposals));
+  const qUsed = shelve("queued", "QUEUE", "queued", queue, RECV.top, qRoom);
+  const pTop = RECV.top + qUsed + RECV.pad + RECV.gap;
+  const pUsed = shelve("proposed", "PROPOSALS", "proposed, awaiting approval", proposals, pTop, room - qUsed);
+  const hTop = pTop + pUsed + RECV.pad + RECV.gap;
+  racks.push({ id: "hold", name: "ON HOLD", y: hTop, h: HOLD_H });
+  fill("hold", "On hold", by("hold"), PER_ROW, grid(RECV.x + RECV.pad, hTop + RECV.pad, PER_ROW, 40, ROW_H));
 
   // WORKSHOP — one bench per task with a turn live (or idling between turns).
   const atBench = [...by("building"), ...by("idle")].sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
@@ -504,7 +596,8 @@ export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: 
       boxes.set(t.id, { x: p.x + PALLET.w - 36 - n * 25, y: p.y + 30, s: 0.62 });
     } else if (!p) outbound.push(t);
   }
+  outbound.sort((a, b) => b.since - a.since || a.id.localeCompare(b.id)); // newest by the door
   fill("outbound", "Recently finished", outbound, 18, grid(1200, 672, 6, 46, 37, 0.9));
 
-  return { boxes, benches, workers, pallets, quietFeatures, chips, stage, shipStep };
+  return { boxes, racks, shelves, benches, workers, pallets, quietFeatures, chips, stage, shipStep };
 }

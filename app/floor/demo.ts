@@ -331,10 +331,12 @@ export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
     send({ type: "state", ...snapshot() });
   }
 
-  // Open mid-shift: two plans on the floor, a tray of ideas nobody approved yet,
-  // one thing on hold — then run a few silent ticks so benches are already busy.
+  // Open mid-shift: two plans on the floor, a plan and a tray of ideas nobody
+  // approved yet, one thing on hold — then run a few silent ticks so benches
+  // are already busy.
   addFeature(PLANS[0], "queued", true);
   addFeature(PLANS[1], "queued", true);
+  addFeature({ name: "Dark mode", description: "A dark theme that follows the system setting.", tasks: ["Theme tokens", "Dark palette", "Follow the system setting"] }, "proposed", false);
   const ideas = addFeature({ name: "Polish backlog", description: "Small things agents noticed along the way.", tasks: IDEAS }, "proposed", false);
   Object.assign(addTask(ideas, "Migrate to the new router", "hold"), { status: "on_hold" });
   for (let i = 0; i < 9; i++) tick();

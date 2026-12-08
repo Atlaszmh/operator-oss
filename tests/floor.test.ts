@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { floorPhase, parseTrace, type FloorEvent, type FloorTask, type PhaseInput } from "@/lib/floor";
+import { floorPhase, parseTrace, type FloorEvent, type FloorFeature, type FloorTask, type PhaseInput } from "@/lib/floor";
 import { trace, recentTraces, subscribeTrace } from "@/lib/trace";
-import { EMPTY, WALL, apply, describeOp, layoutScene, stationFor, isSubagent, type FloorState } from "@/app/floor/model";
+import { EMPTY, RECV, TAG_H, WALL, apply, describeOp, layoutScene, stationFor, isSubagent, type FloorState } from "@/app/floor/model";
 import { createDemo } from "@/app/floor/demo";
 
 const row = (over: Partial<PhaseInput> = {}): PhaseInput => ({
@@ -148,6 +148,69 @@ describe("several workers at one station", () => {
     // Five lines, five different heights, none off the top of the scene.
     expect(new Set(lines.map((w) => w.bubble!.y)).size).toBe(5);
     expect(Math.min(...lines.map((w) => w.bubble!.y))).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("receiving, shelved by feature", () => {
+  const feature = (id: string): FloorFeature => ({
+    id, key: `CH-F${id}`, projectId: "p", name: `Feature ${id}`, description: "", context: "", color: "", branch: "", prUrl: "",
+    autopilot: false, shippedAt: 0, archived: false, note: "", total: 0, done: 0, merged: 0, running: 0, suggested: 0, awaiting: 0, blocked: 0,
+  });
+  let n = 0;
+  const task = (featureId: string | null, phase: FloorTask["phase"] = "queued", key = ++n): FloorTask => ({
+    id: `t${key}`, key: `CH-T${key}`, projectId: "p", featureId, title: "", description: "", priority: "med", status: "not_started",
+    phase, asking: false, agent: "claude", model: null, outcome: "", blocked: "", retryAt: 0, attempts: 0, merged: false, prUrl: "", since: 0,
+  });
+  const lay = (tasks: FloorTask[], features: FloorFeature[]) => layoutScene(tasks, features, {}, [], 0);
+
+  it("gives each feature its own shelf, in plan order, loose tasks last, boxes in task order", () => {
+    const tasks = [task("B", "queued", 3), task(null, "queued", 9), task("B", "queued", 1), task("A", "queued", 2), task("A", "proposed", 5)];
+    const s = lay(tasks, [feature("A"), feature("B")]);
+    expect(s.shelves.map((x) => x.id)).toEqual(["queued:A", "queued:B", "queued:loose", "proposed:A"]);
+    expect(s.shelves.map((x) => x.label)).toEqual(["Feature A", "Feature B", "No feature", "Feature A"]);
+    // A shelf's boxes stand in one row right under its tag, lowest number first.
+    const b = s.shelves[1];
+    expect(b.taskIds).toEqual(["t1", "t3"]);
+    expect(b.taskIds.map((id) => s.boxes.get(id)!.y)).toEqual([b.y + TAG_H + RECV.pad, b.y + TAG_H + RECV.pad]);
+    expect(s.boxes.get("t1")!.x).toBeLessThan(s.boxes.get("t3")!.x);
+    // Racks stack: queue, then proposals under it, then on hold.
+    const [q, p, h] = s.racks;
+    expect(s.racks.map((r) => r.id)).toEqual(["queued", "proposed", "hold"]);
+    expect(p.y).toBe(q.y + q.h + RECV.gap);
+    expect(h.y).toBe(p.y + p.h + RECV.gap);
+  });
+
+  it("gives a big feature more rows while there is room, and a +N box once there isn't", () => {
+    const roomy = lay(Array.from({ length: 14 }, () => task("A")), [feature("A")]);
+    expect(roomy.shelves[0].rows).toBe(3);
+    expect(roomy.boxes.size).toBe(14);
+    expect(roomy.chips).toHaveLength(0);
+
+    // Seven features share the column, so the big one (15 tasks, three rows'
+    // worth) gets the one row that's spare: 11 boxes and a "+4".
+    const features = Array.from({ length: 7 }, (_, i) => feature(String(i)));
+    const tight = lay([...features.map((f) => task(f.id)), ...Array.from({ length: 14 }, () => task("0"))], features);
+    expect(tight.shelves).toHaveLength(7);
+    expect(tight.shelves[0].rows).toBe(2);
+    expect(tight.chips).toMatchObject([{ id: "queued:0", label: "+4" }]);
+  });
+
+  it("folds features that don't fit into one line, and never runs under the dispatch desk", () => {
+    const features = Array.from({ length: 24 }, (_, i) => feature(String(i)));
+    const tasks = features.map((f, i) => task(f.id, i % 2 ? "proposed" : "queued"));
+    const s = lay(tasks, features);
+    for (const rack of ["queued", "proposed"]) {
+      const mine = s.shelves.filter((x) => x.id.startsWith(rack));
+      const more = mine.find((x) => x.rows === 0)!;
+      expect(more.label).toMatch(/^\+\d+ more features · \d+ tasks$/);
+      // Every task is either on a shelf of its own feature or behind that line.
+      expect(mine.flatMap((x) => x.taskIds)).toHaveLength(12);
+      expect(mine.length - 1 + more.taskIds.length).toBe(12);
+    }
+    const hold = s.racks[2];
+    expect(hold.y + hold.h).toBeLessThanOrEqual(RECV.bottom);
+    const spots = [...s.boxes.values()].map((p) => `${p.x},${p.y}`);
+    expect(new Set(spots).size).toBe(spots.length);
   });
 });
 

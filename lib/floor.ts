@@ -108,12 +108,20 @@ export interface FloorOp {
   warn: boolean;
 }
 
+export interface FloorTotals {
+  tasksDone: number;
+  doneToday: number;
+  featuresShipped: number;
+}
+
 export interface FloorSnapshot {
   at: number;
   projects: FloorProject[];
-  tasks: FloorTask[]; // everything not done/cancelled, plus the most recent done
+  tasks: FloorTask[]; // everything not done/cancelled, plus each project's most recent done
   features: FloorFeature[]; // everything live, plus the recently shipped
-  totals: { tasksDone: number; doneToday: number; featuresShipped: number };
+  // Fleet-wide, plus the same three per project id so a floor filtered to some
+  // projects can count only its own (optional: the demo has no use for it).
+  totals: FloorTotals & { byProject?: Record<string, FloorTotals> };
 }
 
 /** What GET /api/floor sends. `snapshot` opens the stream (state + recent ops);
@@ -193,7 +201,7 @@ const clip = (s: string | null | undefined, n: number) => {
   return v.length > n ? `${v.slice(0, n - 1)}…` : v;
 };
 
-const RECENT_DONE = 40;
+const RECENT_DONE = 20; // per project
 const SHIPPED_WINDOW_MS = 36 * 3600_000;
 const ACTS_KEPT = 10;
 
@@ -329,11 +337,17 @@ export function floorSnapshot(): FloorSnapshot {
        ORDER BY t.position ASC, t.created_at ASC`
     )
     .all() as TaskRow[];
+  // The most recent done PER PROJECT, not fleet-wide: the floor can be filtered
+  // to one project, and a busy neighbour must not be able to push every one of
+  // its finished boxes out of the snapshot.
   const done = db
     .prepare(
-      `SELECT ${TASK_COLS} FROM tasks t JOIN projects p ON p.id = t.project_id
-       WHERE p.deprecated = 0 AND t.status = 'done'
-       ORDER BY COALESCE(NULLIF(t.state_since, 0), t.updated_at) DESC LIMIT ?`
+      `SELECT ${TASK_COLS} FROM (
+         SELECT id, ROW_NUMBER() OVER (
+           PARTITION BY project_id ORDER BY COALESCE(NULLIF(state_since, 0), updated_at) DESC
+         ) AS rn FROM tasks WHERE status = 'done'
+       ) r JOIN tasks t ON t.id = r.id JOIN projects p ON p.id = t.project_id
+       WHERE p.deprecated = 0 AND r.rn <= ?`
     )
     .all(RECENT_DONE) as TaskRow[];
 
@@ -364,15 +378,35 @@ export function floorSnapshot(): FloorSnapshot {
     };
   });
 
-  const count = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
-  const DONE = "FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.deprecated = 0 AND t.status = 'done'";
-  const totals = {
-    tasksDone: count(`SELECT COUNT(*) AS n ${DONE}`),
-    doneToday: count(`SELECT COUNT(*) AS n ${DONE} AND COALESCE(NULLIF(t.state_since, 0), t.updated_at) > ?`, now - 24 * 3600_000),
-    featuresShipped: count(
-      "SELECT COUNT(*) AS n FROM features f JOIN projects p ON p.id = f.project_id WHERE p.deprecated = 0 AND f.merged_at > 0"
-    ),
-  };
+  // Counted per project and summed, so the fleet figure and a filtered floor's
+  // figure can't disagree. Rows for deprecated projects have no entry and drop.
+  const byProject: Record<string, FloorTotals> = Object.fromEntries(
+    projects.map((p) => [p.id, { tasksDone: 0, doneToday: 0, featuresShipped: 0 }])
+  );
+  const doneRows = db
+    .prepare(
+      `SELECT project_id AS id, COUNT(*) AS done,
+         SUM(CASE WHEN COALESCE(NULLIF(state_since, 0), updated_at) > ? THEN 1 ELSE 0 END) AS today
+       FROM tasks WHERE status = 'done' GROUP BY project_id`
+    )
+    .all(now - 24 * 3600_000) as { id: string; done: number; today: number }[];
+  for (const r of doneRows) {
+    const p = byProject[r.id];
+    if (p) Object.assign(p, { tasksDone: r.done, doneToday: r.today });
+  }
+  const shippedRows = db
+    .prepare("SELECT project_id AS id, COUNT(*) AS n FROM features WHERE merged_at > 0 GROUP BY project_id")
+    .all() as { id: string; n: number }[];
+  for (const r of shippedRows) {
+    const p = byProject[r.id];
+    if (p) p.featuresShipped = r.n;
+  }
+  const totals = { tasksDone: 0, doneToday: 0, featuresShipped: 0, byProject };
+  for (const p of Object.values(byProject)) {
+    totals.tasksDone += p.tasksDone;
+    totals.doneToday += p.doneToday;
+    totals.featuresShipped += p.featuresShipped;
+  }
 
   return { at: now, projects, tasks, features, totals };
 }

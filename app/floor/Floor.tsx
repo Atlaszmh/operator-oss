@@ -14,11 +14,11 @@
 // computed in JS and animated by CSS transitions on `transform`; there is no
 // game loop, just a one-second tick.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { FloorAct, FloorEvent, FloorFeature, FloorOp, FloorProject, FloorTask, Phase } from "@/lib/floor";
 import { LS } from "../orchestrator/persist";
 import {
-  EMPTY, FEATURE_STATUS_LABEL, H, PALLET, SHIP_STEPS, STAFF, STATIONS, W, WALL, ZONES,
+  EMPTY, FEATURE_STATUS_LABEL, H, PALLET, RECV, ROW_H, SHIP_STEPS, STAFF, STATIONS, TAG_H, W, WALL, ZONES,
   apply, describeOp, featureStatus, fmtDur, isSubagent, layoutScene, shipStepOf, subagentName,
   type FeatureStatus, type FloorState, type Live, type StaffId,
 } from "./model";
@@ -62,6 +62,17 @@ const AGENT_COLOR: Record<string, string> = { claude: "#d97757", codex: "#19a37f
 const STAFF_COLOR: Record<StaffId, string> = { otto: "#4d8cff", tess: "#f5a623", lint: "#f5a623", stash: "#38d39f", dot: "#38d39f" };
 
 const reduce = (s: FloorState, a: { ev: FloorEvent } | { reset: true }): FloorState => ("reset" in a ? EMPTY : apply(s, a.ev));
+
+// Which projects are on the floor is remembered per browser (ids, not names).
+const PICKED_LS = "orch.floor.projects";
+const savedPick = (): string[] => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(PICKED_LS) || "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
 
 /** The transient stamp an op leaves on the thing it happened to. */
 function fxFor(op: FloorOp): Pick<Fx, "text" | "tone" | "taskId" | "feature"> | null {
@@ -205,14 +216,9 @@ function Decor({ testing, reviewing, ringing, leaving, totals }: {
         </div>
       ))}
 
-      {label(30, 124, "QUEUE")}
-      <div className="fl-rack" style={{ left: 24, top: 140, width: 252, height: 126 }} />
-      {label(30, 300, "PROPOSALS")}
-      <div className="fl-rack ghost" style={{ left: 24, top: 316, width: 252, height: 166 }} />
-      {label(30, 516, "ON HOLD")}
-      <div className="fl-rack" style={{ left: 24, top: 532, width: 252, height: 46 }} />
-      {label(30, 640, "DISPATCH")}
-      <div className="fl-console" style={{ left: 30, top: 664, width: 78, height: 44 }} />
+      {/* RECEIVING's racks are sized by what's on them — the page draws those. */}
+      {label(30, 728, "DISPATCH")}
+      <div className="fl-console" style={{ left: 30, top: 750, width: 78, height: 44 }} />
 
       {label(926, 124, "TEST RIG")}
       <div className={`fl-rig${testing ? " busy" : ""}`} style={{ left: 918, top: 140, width: 196, height: 98 }}><i className="beam" /></div>
@@ -371,7 +377,7 @@ export default function Floor() {
   const [st, dispatch] = useReducer(reduce, EMPTY);
   const [demo, setDemo] = useState(false);
   const [conn, setConn] = useState<"connecting" | "live" | "lost">("connecting");
-  const [filter, setFilter] = useState<string | null>(null);
+  const [only, setOnly] = useState<string[]>([]); // the projects picked in the HUD; none = all of them
   const [sel, setSel] = useState<Sel | null>(null);
   const [fx, setFx] = useState<Fx[]>([]);
   const [shipped, setShipped] = useState<{ name: string; until: number } | null>(null);
@@ -414,7 +420,7 @@ export default function Floor() {
     dispatch({ reset: true });
     setSel(null);
     setFx([]);
-    setFilter(null);
+    setOnly(demo ? [] : savedPick());
     if (demo) return startDemo(onEvent, 1100, crowd.current);
     setConn("connecting");
     const es = new EventSource("/api/floor");
@@ -455,9 +461,46 @@ export default function Floor() {
   const featById = useMemo(() => new Map(allFeatures.map((f) => [f.id, f])), [allFeatures]);
   // Sorted by id, not by state: a keyed node that changes position in the list
   // is re-inserted, and re-insertion cancels the transition that moves it.
-  const tasks = useMemo(() => allTasks.filter((t) => !filter || t.projectId === filter).sort((a, b) => a.id.localeCompare(b.id)), [allTasks, filter]);
-  const features = useMemo(() => allFeatures.filter((f) => !filter || f.projectId === filter), [allFeatures, filter]);
-  const scene = useMemo(() => layoutScene(tasks, features, st.live, st.ops, now), [tasks, features, st.live, st.ops, now]);
+  const featByName = useMemo(() => new Map(allFeatures.map((f) => [f.name, f])), [allFeatures]);
+
+  // The floor shows the picked projects — or, with none picked (or only ids
+  // that no longer exist), the whole fleet. Everything below reads the
+  // filtered lists, so a picked floor is that project's floor and nothing else.
+  const picked = useMemo(() => {
+    const ids = only.filter((id) => projById.has(id));
+    return ids.length ? new Set(ids) : null;
+  }, [only, projById]);
+  const pick = (id: string | null) => {
+    let next = id === null ? [] : picked?.has(id) ? [...picked].filter((x) => x !== id) : [...(picked ?? []), id];
+    if (next.length === projects.length) next = []; // every one picked IS all
+    setOnly(next);
+    if (!demo) try { localStorage.setItem(PICKED_LS, JSON.stringify(next)); } catch { /* storage is off — the pick just won't outlive the tab */ }
+  };
+  const tasks = useMemo(() => allTasks.filter((t) => !picked || picked.has(t.projectId)).sort((a, b) => a.id.localeCompare(b.id)), [allTasks, picked]);
+  const features = useMemo(() => allFeatures.filter((f) => !picked || picked.has(f.projectId)), [allFeatures, picked]);
+  // An op belongs to its task's (or feature's) project; one that names neither
+  // — the usage window shutting, say — is everybody's.
+  const ops = useMemo(() => {
+    if (!picked) return st.ops;
+    return st.ops.filter((o) => {
+      const pid = (o.taskId && taskById.get(o.taskId)?.projectId) || (o.feature && featByName.get(o.feature)?.projectId);
+      return !pid || picked.has(pid);
+    });
+  }, [st.ops, picked, taskById, featByName]);
+  const totals = useMemo(() => {
+    const all = snap?.totals ?? { tasksDone: 0, doneToday: 0, featuresShipped: 0 };
+    if (!picked || !all.byProject) return all;
+    const sum = { tasksDone: 0, doneToday: 0, featuresShipped: 0 };
+    for (const id of picked) {
+      const p = all.byProject[id];
+      if (!p) continue;
+      sum.tasksDone += p.tasksDone;
+      sum.doneToday += p.doneToday;
+      sum.featuresShipped += p.featuresShipped;
+    }
+    return sum;
+  }, [snap, picked]);
+  const scene = useMemo(() => layoutScene(tasks, features, st.live, ops, now), [tasks, features, st.live, ops, now]);
   const keyOf = useCallback((id?: string) => (id ? (taskById.get(id)?.key ?? "a task") : "a task"), [taskById]);
   const colorOf = (t: FloorTask) => projById.get(t.projectId)?.color || "#8fa3bd";
 
@@ -468,15 +511,15 @@ export default function Floor() {
     ["🔍", "in review", count("review") + count("parked"), "qa"],
     ["🛎", "need you", needs, "alert"],
     ["📥", "queued", count("queued"), "recv"],
-    ["🚚", "done · 24h", snap?.totals.doneToday ?? 0, "ship"],
+    ["🚚", "done · 24h", totals.doneToday, "ship"],
   ];
   const quiet = !!snap && !demo && count("building") + count("review") === 0;
 
   // What each staff member last said (shown for a few seconds) and whether
   // their process is running right now.
   const staffSay = (id: StaffId): string | null => {
-    for (let i = st.ops.length - 1; i >= 0; i--) {
-      const o = st.ops[i];
+    for (let i = ops.length - 1; i >= 0; i--) {
+      const o = ops[i];
       if (now - o.at > 9000) return null;
       if (STAFF[id].kinds.includes(o.kind)) return describeOp(o, keyOf).text;
     }
@@ -485,7 +528,7 @@ export default function Floor() {
   const reviewing = tasks.filter((t) => t.phase === "review");
   const testing = reviewing.some((t) => scene.stage.get(t.id) !== "review");
   const withLint = reviewing.some((t) => scene.stage.get(t.id) === "review");
-  const lastShip = [...st.ops].reverse().find((o) => o.kind === "SHIP-STEP" || o.kind === "SHIPPED");
+  const lastShip = [...ops].reverse().find((o) => o.kind === "SHIP-STEP" || o.kind === "SHIPPED");
   const staffBusy: Record<StaffId, boolean> = {
     otto: !!staffSay("otto"),
     tess: testing,
@@ -493,7 +536,8 @@ export default function Floor() {
     stash: !!staffSay("stash"),
     dot: !!lastShip && lastShip.kind === "SHIP-STEP" && now - lastShip.at < 600_000,
   };
-  const leaving = !!shipped && shipped.until > now;
+  const shippedFrom = shipped ? featByName.get(shipped.name)?.projectId : undefined;
+  const leaving = !!shipped && shipped.until > now && (!picked || !shippedFrom || picked.has(shippedFrom));
 
   const fxPos = (f: Fx) => {
     if (f.taskId) {
@@ -517,10 +561,13 @@ export default function Floor() {
         <a className="fl-back" href="/" title="Back to Operator">← Operator</a>
         <h1>THE FLOOR</h1>
         <span className={`fl-conn ${demo ? "demo" : conn}`}>{demo ? "demo shift" : conn === "live" ? "live" : conn === "lost" ? "reconnecting…" : "connecting…"}</span>
-        <div className="fl-filters">
-          <button className={!filter ? "on" : ""} onClick={() => setFilter(null)}>All</button>
+        <div className={`fl-filters${picked ? " some" : ""}`}>
+          <button className={!picked ? "on" : ""} aria-pressed={!picked} onClick={() => pick(null)} title="Every project on one floor">All</button>
           {projects.map((p) => (
-            <button key={p.id} className={filter === p.id ? "on" : ""} style={{ "--pc": p.color } as CSSProperties} onClick={() => setFilter(filter === p.id ? null : p.id)}>
+            <button
+              key={p.id} className={picked?.has(p.id) ? "on" : ""} aria-pressed={!!picked?.has(p.id)} style={{ "--pc": p.color } as CSSProperties}
+              onClick={() => pick(p.id)} title={picked?.has(p.id) ? `Take ${p.name} off the floor` : picked ? `Add ${p.name} to the floor` : `Show only ${p.name}`}
+            >
               <i /> {p.name}
             </button>
           ))}
@@ -539,8 +586,40 @@ export default function Floor() {
         <div className="fl-scene" style={{ width: W, height: H, transform: `translate(${fit.x}px, ${fit.y}px) scale(${fit.s})` }} onClick={() => setSel(null)}>
           <Decor
             testing={testing} reviewing={withLint} ringing={needs > 0} leaving={leaving}
-            totals={snap?.totals ?? { tasksDone: 0, featuresShipped: 0 }}
+            totals={totals}
           />
+
+          {/* RECEIVING: a rack each for the queue, the proposals and what's on
+              hold; the first two carry a shelf per feature. */}
+          {scene.racks.map((r) => {
+            const shelved = scene.shelves.some((s) => s.id.startsWith(`${r.id}:`));
+            return (
+              <Fragment key={r.id}>
+                <span className="fl-label fl-mv" style={{ left: RECV.x + 6, top: r.y - 16 }}>{r.name}</span>
+                <div className={`fl-rack fl-mv${r.id === "proposed" ? " ghost" : ""}${shelved ? " frame" : ""}`} style={{ left: RECV.x, top: r.y, width: RECV.w, height: r.h }} />
+              </Fragment>
+            );
+          })}
+          {scene.shelves.map((s) => {
+            const f = s.featureId ? featById.get(s.featureId) : undefined;
+            const n = s.taskIds.length;
+            const what = s.id.startsWith("queued") ? "queued" : "proposed";
+            return (
+              <Fragment key={s.id}>
+                {s.rows > 0 && (
+                  <div className={`fl-rack bay fl-mv${what === "proposed" ? " ghost" : ""}`} style={{ left: RECV.x + 2, top: s.y + TAG_H, width: RECV.w - 4, height: s.rows * ROW_H }} />
+                )}
+                <button
+                  className={`fl-shelf fl-mv${s.rows ? "" : " more"}${f && sel?.kind === "feature" && sel.id === f.id ? " sel" : ""}`}
+                  style={{ left: RECV.x + 6, top: s.y, width: RECV.w - 12, "--pc": f ? f.color || projById.get(f.projectId)?.color : undefined } as CSSProperties}
+                  title={f ? `${f.key} · ${f.name} — ${n} ${what}` : `${s.label} — ${n} ${what}`}
+                  onClick={stop(() => setSel(f ? { kind: "feature", id: f.id } : { kind: "tasks", title: s.rows ? `No feature — ${what}` : `More ${what} features`, ids: s.taskIds }))}
+                >
+                  {s.rows > 0 && <i />}<span>{s.label}</span>{s.rows > 0 && <em>{n}</em>}
+                </button>
+              </Fragment>
+            );
+          })}
 
           {scene.benches.map((b, i) => (
             <div key={i} className={`fl-bench${b.task ? "" : " free"}`} style={{ left: b.cx - 30, top: b.cy - 4 }} />
@@ -653,7 +732,7 @@ export default function Floor() {
       <aside className="fl-panel">
         {selTask && sel?.kind === "task" && (
           <TaskCard t={selTask} project={projById.get(selTask.projectId)} feature={selTask.featureId ? featById.get(selTask.featureId) : undefined}
-            live={st.live[selTask.id]} stage={scene.stage.get(selTask.id)} ops={st.ops} now={now} demo={demo} keyOf={keyOf} onSelect={setSel} />
+            live={st.live[selTask.id]} stage={scene.stage.get(selTask.id)} ops={ops} now={now} demo={demo} keyOf={keyOf} onSelect={setSel} />
         )}
         {sel?.kind === "sub" && selTask && (
           <div className="fl-card">
@@ -666,7 +745,7 @@ export default function Floor() {
         )}
         {selFeature && (
           <FeatureCard f={selFeature} project={projById.get(selFeature.projectId)} members={allTasks.filter((t) => t.featureId === selFeature.id)}
-            status={featureStatus(selFeature)} shipStep={scene.shipStep.get(selFeature.name)} ops={st.ops} now={now} demo={demo} keyOf={keyOf} onSelect={setSel} />
+            status={featureStatus(selFeature)} shipStep={scene.shipStep.get(selFeature.name)} ops={ops} now={now} demo={demo} keyOf={keyOf} onSelect={setSel} />
         )}
         {sel?.kind === "staff" && (
           <div className="fl-card">
@@ -675,11 +754,11 @@ export default function Floor() {
             <p className="fl-desc">{STAFF[sel.id].about}</p>
             <h3>Lately</h3>
             <ul className="fl-trail">
-              {st.ops.filter((o) => STAFF[sel.id].kinds.includes(o.kind)).slice(-10).reverse().map((o) => {
+              {ops.filter((o) => STAFF[sel.id].kinds.includes(o.kind)).slice(-10).reverse().map((o) => {
                 const d = describeOp(o, keyOf);
                 return <li key={o.id} className={d.tone}><time>{clock(o.at)}</time>{d.icon} {d.text}</li>;
               })}
-              {!st.ops.some((o) => STAFF[sel.id].kinds.includes(o.kind)) && <li className="dim">Nothing yet this shift.</li>}
+              {!ops.some((o) => STAFF[sel.id].kinds.includes(o.kind)) && <li className="dim">Nothing yet this shift.</li>}
             </ul>
           </div>
         )}
@@ -715,11 +794,11 @@ export default function Floor() {
         <div className="fl-radio">
           <h3>Floor radio</h3>
           <ul>
-            {st.ops.length === 0 && <li className="dim">Quiet so far. Every start, test, review, commit, merge and ship shows up here.</li>}
-            {[...st.ops].reverse().slice(0, 80).map((o) => {
+            {ops.length === 0 && <li className="dim">Quiet so far. Every start, test, review, commit, merge and ship shows up here.</li>}
+            {[...ops].reverse().slice(0, 80).map((o) => {
               const d = describeOp(o, keyOf);
               const target: Sel | null = o.taskId && taskById.has(o.taskId) ? { kind: "task", id: o.taskId }
-                : o.feature ? ((f) => (f ? { kind: "feature" as const, id: f.id } : null))(allFeatures.find((x) => x.name === o.feature))
+                : o.feature ? ((f) => (f ? { kind: "feature" as const, id: f.id } : null))(featByName.get(o.feature))
                 : d.who ? { kind: "staff", id: d.who } : null;
               return (
                 <li key={o.id} className={d.tone}>
