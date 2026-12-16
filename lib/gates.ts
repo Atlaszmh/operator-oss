@@ -22,7 +22,7 @@ import { trace, traceWarn, secs } from "./trace";
 
 declare global {
   // eslint-disable-next-line no-var
-  var __orchTestCache: Map<string, { ok: boolean; output: string }> | undefined;
+  var __orchTestCache: Map<string, CachedRun> | undefined;
 }
 
 /**
@@ -43,12 +43,14 @@ declare global {
  */
 const TEST_CACHE_MAX = 64;
 
-function testCache(): Map<string, { ok: boolean; output: string }> {
+type CachedRun = { ok: boolean; output: string; failures?: string[] };
+
+function testCache(): Map<string, CachedRun> {
   if (!global.__orchTestCache) global.__orchTestCache = new Map();
   return global.__orchTestCache;
 }
 
-function rememberTestRun(key: string, value: { ok: boolean; output: string }): void {
+function rememberTestRun(key: string, value: CachedRun): void {
   const cache = testCache();
   cache.delete(key);
   cache.set(key, value);
@@ -70,10 +72,20 @@ const TEST_OUTPUT_CHARS = 6000;
 // tools are the better instrument anyway — it's running in the worktree.
 const DIFF_CHARS = 60_000;
 
+// Failure-looking lines, collected from the WHOLE run as it streams. The output
+// above is only a tail, and a long suite prints its failing test names (and
+// stderr-only causes such as a script that failed to load) far above it — the
+// feature gate's report leads with these. Matched per line on both streams,
+// ANSI colour stripped first because runners colour exactly these lines.
+const FAILURE_LINE =
+  /FAILED|Failed|failing|Parse Error|no test report|killed|Godot exited|Error:|✗|×|Test Files .*failed/;
+const FAILURE_LINES_MAX = 60;
+
 interface TestRun {
   ran: boolean;
   ok: boolean;
   output: string;
+  failures?: string[]; // de-duplicated FAILURE_LINE matches from the full output, capped
   cached?: boolean; // memoised result — the suite did not actually run this time
 }
 
@@ -102,14 +114,14 @@ export async function runTestsIn(project: Project, dir: string): Promise<TestRun
   const key = await cleanTreeSha(dir).then((sha) => (sha ? `${sha} ${cmd}` : ""));
   if (key) {
     const hit = testCache().get(key);
-    if (hit) return { ran: true, ok: hit.ok, output: hit.output, cached: true };
+    if (hit) return { ran: true, ...hit, cached: true };
   }
 
   const result = await spawnTests(cmd, dir, project);
   // Only a run that actually completed is worth remembering — a suite killed by
   // the timeout says nothing repeatable about the tree.
   if (key && !/exceeded .* and was killed/.test(result.output)) {
-    rememberTestRun(key, { ok: result.ok, output: result.output });
+    rememberTestRun(key, { ok: result.ok, output: result.output, failures: result.failures });
   }
   return result;
 }
@@ -135,15 +147,45 @@ function spawnTests(cmd: string, dir: string, project: Project): Promise<TestRun
       // Keep memory bounded on a chatty suite; we only ever report the tail.
       if (out.length > TEST_OUTPUT_CHARS * 4) out = out.slice(-TEST_OUTPUT_CHARS * 2);
     };
-    child.stdout?.on("data", take);
-    child.stderr?.on("data", take);
+    // Per stream, so a line split across two chunks is still read whole and
+    // stdout and stderr never splice into each other's lines.
+    const failures = new Set<string>();
+    const scan = (line: string) => {
+      const clean = line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+      if (failures.size < FAILURE_LINES_MAX && FAILURE_LINE.test(clean)) failures.add(clean.slice(0, 400));
+    };
+    const lineReader = () => {
+      let rest = "";
+      return {
+        push(b: Buffer) {
+          const parts = (rest + b.toString()).split("\n");
+          rest = parts.pop() ?? "";
+          parts.forEach(scan);
+        },
+        flush() {
+          if (rest) scan(rest);
+        },
+      };
+    };
+    const outLines = lineReader();
+    const errLines = lineReader();
+    child.stdout?.on("data", (b: Buffer) => {
+      take(b);
+      outLines.push(b);
+    });
+    child.stderr?.on("data", (b: Buffer) => {
+      take(b);
+      errLines.push(b);
+    });
 
     let done = false;
     const settle = (ok: boolean, text: string) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolveRun({ ran: true, ok, output: text.slice(-TEST_OUTPUT_CHARS) });
+      outLines.flush();
+      errLines.flush();
+      resolveRun({ ran: true, ok, output: text.slice(-TEST_OUTPUT_CHARS), failures: [...failures] });
     };
 
     const timer = setTimeout(() => {
@@ -330,6 +372,8 @@ export interface FeatureGateResult {
   ran: boolean; // false = nothing to prove with (no test command, or no branch)
   output: string;
   inconclusive?: boolean; // the gate could not run — a git failure, not a red suite
+  failures?: string[]; // failure-looking lines from the full output (see FAILURE_LINE)
+  sha?: string; // the commit gated — autopilot files at most one fix task per red sha
 }
 
 /**
@@ -376,7 +420,7 @@ export async function runFeatureGate(project: Project, feature: Feature): Promis
     try {
       return await withTempWorktree(project.repo_path, feature.branch!, `gate-${feature.id}`, async (dir) => {
         const r = await runTestsIn(project, dir);
-        return { ok: r.ok, ran: r.ran, output: r.output };
+        return { ok: r.ok, ran: r.ran, output: r.output, failures: r.failures, sha: await cleanTreeSha(dir) };
       });
     } catch (e) {
       return {
@@ -399,8 +443,23 @@ export function featureGateFailure(feature: Feature, project: Project, result: F
   return (
     `\`${project.test_command}\` fails on ${feature.branch}, so this feature was not shipped.\n\n` +
     `Every task passed in its own worktree — this is the assembled branch failing, which is exactly ` +
-    `what a per-task gate cannot see.\n\n\`\`\`\n${result.output}\n\`\`\``
+    `what a per-task gate cannot see.\n\n\`\`\`\n${gateExcerpt(result)}\n\`\`\``
   );
+}
+
+/**
+ * The failing lines first, then a short tail. The tail alone is what this used
+ * to report, and on a long suite it routinely cut off the failing test names —
+ * while every stderr-only cause (a script that failed to load, a missing test
+ * report) sat far above it — so whoever read it had to re-run the suite to
+ * learn what the gate already knew.
+ */
+const EXCERPT_TAIL_LINES = 30;
+
+export function gateExcerpt(result: Pick<FeatureGateResult, "output" | "failures">): string {
+  const tail = result.output.trimEnd().split("\n").slice(-EXCERPT_TAIL_LINES).join("\n");
+  if (!result.failures?.length) return tail;
+  return `${result.failures.join("\n")}\n\n… last ${EXCERPT_TAIL_LINES} lines:\n${tail}`;
 }
 
 /**

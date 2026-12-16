@@ -1,7 +1,7 @@
 import { landBranch, worktreeSyncStatus, fastForwardWorktree, prepareWorktreeMerge, branchTip, unlandedWorkCount, pushBranch, mergeFeature } from "./git";
 import { listFeatures, listTasks, listProjects, createTask, getFeature, updateFeature, updateTask, taskBaseBranch } from "./store";
 import { buildFeatureConflictTaskPrompt, buildTaskLandConflictPrompt } from "./agents/shared";
-import { runFeatureGate, featureGateFailure } from "./gates";
+import { runFeatureGate, featureGateFailure, type FeatureGateResult } from "./gates";
 import { resolveFeatures } from "./features";
 import { hasTurn } from "./abort";
 import { trace } from "./trace";
@@ -333,6 +333,71 @@ export const landResolutionTaskTitle = (workBranch: string): string => `Resolve:
  *  resolver for itself — that is an unbounded task factory, and the second one
  *  would be briefed to merge a branch whose own merge is what's broken. */
 export const isResolutionTask = (title: string): boolean => title.startsWith("Resolve: ");
+
+/** Title prefix of the task autopilot files for a red feature gate — its dedupe key. */
+export const GATE_FIX_TITLE = "Feature gate: fix the assembled ";
+
+/**
+ * File the ONE task that turns a red feature gate green again, so a feature
+ * whose members were each green but assembled into a red branch recovers by
+ * itself. Before this the gate blocked the feature's last member and nothing
+ * fixed it: the batch fix was filed by hand every time (five in one night), and
+ * a blocked member that was then resumed could never land its own commits.
+ *
+ * An ordinary member, cut from the feature branch by taskBaseBranch like any
+ * other, so it lands through the normal gate — and once it does every member is
+ * done again and maybeOpenPr re-runs the feature gate with no extra wiring.
+ *
+ * Accepted at once rather than suggested: only autopilot calls this, and only
+ * on an armed feature, where a suggestion would be accepted next pass anyway.
+ * Idempotent twice over — never while a fix is still open, and never twice for
+ * the same gated sha (recorded in the brief), so a fix that closed without
+ * turning that commit green goes to a human instead of round again.
+ */
+export function fileGateFixTask(
+  project: Project,
+  feature: Feature,
+  gate: FeatureGateResult
+): { task: Task; filed: true } | { task?: Task; filed: false } {
+  const fixes = listTasks(project.id).filter((t) => t.feature_id === feature.id && t.title.startsWith(GATE_FIX_TITLE));
+  const open = fixes.find((t) => t.status !== "done" && t.status !== "cancelled");
+  if (open) return { task: open, filed: false };
+  const gatedAt = gate.sha ? `Gated at: \`${gate.sha}\`` : "";
+  if (gatedAt && fixes.some((t) => t.description.includes(gatedAt))) return { filed: false };
+
+  // "8 of 1434 tests failing" when the runner prints a "N tests, M failing" line.
+  const m = [...(gate.failures ?? []), gate.output].join("\n").match(/(\d+) tests?, (\d+) failing/);
+  const summary = m ? `${m[2]} of ${m[1]} tests failing` : "test command failed";
+  const cmd = project.test_command;
+  const task = createTask({
+    project_id: project.id,
+    feature_id: feature.id,
+    title: `${GATE_FIX_TITLE}${feature.name} branch (${summary})`,
+    description: [
+      `Every task in this feature passed its own tests in its own worktree, but the assembled integration`,
+      `branch \`${feature.branch}\` fails \`${cmd}\`. Your worktree is cut from that branch; make it pass.`,
+      ``,
+      `1. Sync with the base branch: \`git merge ${feature.branch}\`, so you start from what the gate tested.`,
+      `2. Run the full test command (\`${cmd}\`) ONCE, keeping the whole output in a file, and read it there`,
+      `   rather than re-running the suite to look again.`,
+      `3. List every failing test and every error — a script that fails to load, a parse error, a missing`,
+      `   test report, a crash — not just the first one.`,
+      `4. Fix the root causes. Do not delete, skip or weaken a test unless this feature deliberately changed`,
+      `   the behaviour it checks, and say so when you do.`,
+      `5. Re-run the full test command. Done when it passes.`,
+      ``,
+      `What the gate saw:`,
+      ``,
+      featureGateFailure(feature, project, gate),
+      ...(gatedAt ? [``, gatedAt] : []),
+    ].join("\n"),
+    priority: "hi",
+    // Explicit, same as the resolvers, so it doesn't inherit the account default.
+    model: "opus",
+    reasoning: "think",
+  });
+  return { task, filed: true };
+}
 
 /**
  * File the task that lands a MEMBER's branch when the member's own agent could
