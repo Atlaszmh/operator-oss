@@ -81,7 +81,7 @@ export const STAFF: Record<StaffId, { name: string; role: string; about: string;
     about: "The first half of the gate: the project's test command, run inside the task's own worktree. A red suite sends the box straight back to its bench.",
     x: 1126,
     y: 166,
-    kinds: ["TESTS-START", "TESTS-RED", "NO-WORK"],
+    kinds: ["TESTS-START", "TESTS-RED", "NO-WORK", "MAIN-CHECK-START", "MAIN-CHECK-GREEN", "MAIN-CHECK-RED", "MAIN-CHECK-ERROR"],
   },
   lint: {
     name: "Inspector Lint",
@@ -141,6 +141,14 @@ export function describeOp(op: FloorOp, keyOf: (taskId?: string) => string): OpL
       return line("🧪", `Running tests on ${k}`);
     case "TESTS-RED":
       return line("🧪", `Tests RED on ${k} — sent back to the bench`, "bad");
+    case "MAIN-CHECK-START":
+      return line("🧪", `Full suite running on ${/ (\S+) after /.exec(op.text)?.[1] ?? "main"} after ${op.text.split(" after ").slice(1).join(" after ") || "a ship"}`);
+    case "MAIN-CHECK-GREEN":
+      return line("🧪", `Full suite green on ${/ (\S+) in /.exec(op.text)?.[1] ?? "main"}`, "ok");
+    case "MAIN-CHECK-RED":
+      return line("🧪", `Full suite RED on ${/ (\S+) in /.exec(op.text)?.[1] ?? "main"} — ${op.text.split(" — ").pop()}`, "bad");
+    case "MAIN-CHECK-ERROR":
+      return line("⚠", "The full-suite check on main couldn't run", "bad");
     case "NO-WORK":
       return line("📭", `${k} arrived empty — sent back`, "bad");
     case "NO-CHANGES-CLAIM":

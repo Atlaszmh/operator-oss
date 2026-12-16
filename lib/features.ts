@@ -54,6 +54,12 @@ export interface Features {
    *  closes it as merged when the same commits reach the base.
    *  ORCH_FEATURE_AUTOPILOT_SHIP=1. */
   autopilotShip: boolean;
+  /** After a feature ships, run the project's test command on the project
+   *  branch in the background (ORCH_TEST_SCOPE=main) without holding the ship.
+   *  Red files a "Fix main" feature and arms it. For a project whose ship gate
+   *  runs only the feature's own tests, this is where the full suite runs.
+   *  ORCH_FEATURE_MAIN_CHECK=1. */
+  mainCheck: boolean;
 }
 
 export const DEFAULT_FEATURES: Features = {
@@ -64,6 +70,7 @@ export const DEFAULT_FEATURES: Features = {
   autopilotShadow: true,
   pushOnShip: false,
   autopilotShip: false,
+  mainCheck: false,
 };
 
 const truthy = (v: string | undefined) => v === "1" || v === "true" || v === "on";
@@ -82,6 +89,7 @@ export function resolveFeatures(): Features {
     autopilotShadow: flag(process.env.ORCH_FEATURE_AUTOPILOT_SHADOW, DEFAULT_FEATURES.autopilotShadow),
     pushOnShip: flag(process.env.ORCH_FEATURE_PUSH_ON_SHIP, DEFAULT_FEATURES.pushOnShip),
     autopilotShip: flag(process.env.ORCH_FEATURE_AUTOPILOT_SHIP, DEFAULT_FEATURES.autopilotShip),
+    mainCheck: flag(process.env.ORCH_FEATURE_MAIN_CHECK, DEFAULT_FEATURES.mainCheck),
   };
 }
 

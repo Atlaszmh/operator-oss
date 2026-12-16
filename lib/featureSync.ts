@@ -6,6 +6,7 @@ import { resolveFeatures } from "./features";
 import { hasTurn } from "./abort";
 import { trace } from "./trace";
 import { shipStepStarted, shipEnded } from "./liveWork";
+import { scheduleMainCheck } from "./mainCheck";
 import type { Feature, FeatureWithCounts, Project, Task } from "./types";
 
 /**
@@ -587,6 +588,8 @@ export async function shipFeature(
   // The steps announce themselves as they start; without this a ship that stops
   // at a red gate or a conflict just goes quiet, and reads as still shipping.
   if (!res.ok) trace("ship", `SHIP-FAILED feature="${feature.name}" — ${(res.error ?? "unknown error").split("\n")[0].slice(0, 200)}`);
+  // The full suite on the project branch, in the background (lib/mainCheck.ts).
+  else if (!res.alreadyMerged && resolveFeatures().mainCheck) scheduleMainCheck(project, feature.name);
   return res;
 }
 

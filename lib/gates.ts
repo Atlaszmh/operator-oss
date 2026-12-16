@@ -82,7 +82,7 @@ const FAILURE_LINE =
   /FAILED|Failed|failing|Parse Error|no test report|killed|Godot exited|Error:|✗|×|Test Files .*failed/;
 const FAILURE_LINES_MAX = 60;
 
-interface TestRun {
+export interface TestRun {
   ran: boolean;
   ok: boolean;
   output: string;
@@ -106,20 +106,24 @@ async function runTests(project: Project, task: Task): Promise<TestRun> {
  * The project's test command against an arbitrary checkout, memoised on the
  * tree it ran against. Shared by the per-task done gate, the pre-merge re-check
  * and the feature gate, so all three agree on what "the tests pass" means and
- * none of them pays for a run another already did. `who` ("task:<id>" /
- * "feature:<id>") is what the Floor shows as testing while the suite runs.
+ * none of them pays for a run another already did. `who` ("task:<id>",
+ * "feature:<id>", "main:<project id>") is what the Floor shows as testing while
+ * the suite runs, and its kind reaches the command as ORCH_TEST_SCOPE, so a
+ * project can test a task, a feature branch and its main branch differently.
+ * The scope is part of the memo key for the same reason.
  */
 export async function runTestsIn(project: Project, dir: string, who?: string): Promise<TestRun> {
   const cmd = project.test_command?.trim();
   if (!cmd || !dir) return { ran: false, ok: true, output: "" };
 
-  const key = await cleanTreeSha(dir).then((sha) => (sha ? `${sha} ${cmd}` : ""));
+  const scope = who?.split(":")[0] ?? "";
+  const key = await cleanTreeSha(dir).then((sha) => (sha ? `${sha} ${scope} ${cmd}` : ""));
   if (key) {
     const hit = testCache().get(key);
     if (hit) return { ran: true, ...hit, cached: true };
   }
 
-  const result = await (who ? whileTesting(who, () => spawnTests(cmd, dir, project)) : spawnTests(cmd, dir, project));
+  const result = await (who ? whileTesting(who, () => spawnTests(cmd, dir, project, scope)) : spawnTests(cmd, dir, project, scope));
   // Only a run that actually completed is worth remembering — a suite killed by
   // the timeout says nothing repeatable about the tree.
   if (key && !/exceeded .* and was killed/.test(result.output)) {
@@ -128,7 +132,7 @@ export async function runTestsIn(project: Project, dir: string, who?: string): P
   return result;
 }
 
-function spawnTests(cmd: string, dir: string, project: Project): Promise<TestRun> {
+function spawnTests(cmd: string, dir: string, project: Project, scope: string): Promise<TestRun> {
   return new Promise<TestRun>((resolveRun) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -136,7 +140,7 @@ function spawnTests(cmd: string, dir: string, project: Project): Promise<TestRun
         cwd: dir,
         shell: true,
         detached: true, // own process group, so the timeout can kill the whole tree
-        env: { ...process.env, CI: "1", ...(project.port ? { PORT: String(project.port) } : {}) },
+        env: { ...process.env, CI: "1", ORCH_TEST_SCOPE: scope, ...(project.port ? { PORT: String(project.port) } : {}) },
       });
     } catch (e) {
       resolveRun({ ran: true, ok: false, output: `[gate] could not start the test command: ${(e as Error).message}` });
