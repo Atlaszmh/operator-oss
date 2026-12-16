@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { runFeatureGate, runTestsIn, clearTestCache } from "@/lib/gates";
+import { runFeatureGate, runTestsIn, clearTestCache, featureGateFailure } from "@/lib/gates";
 import { createFeatureBranch } from "@/lib/git";
 import { createProject, createFeature, updateProject, updateFeature } from "@/lib/store";
 import { commitFile, git, makeRepo, uid } from "./helpers";
@@ -38,6 +38,36 @@ describe("runFeatureGate", () => {
     expect(gate.ran).toBe(true);
     expect(gate.ok).toBe(false);
     expect(gate.inconclusive).toBeFalsy();
+  }, 30_000);
+
+  // The stored output is a tail, and a long suite prints its failing test names
+  // (and stderr-only causes) far above it. The report must still carry them.
+  it("reports failure lines from the whole output, not just the tail", async () => {
+    const { repo, project, feature, branch } = await fixture("sh ./check.sh");
+    await git(repo, "checkout", "-q", branch);
+    await commitFile(
+      repo,
+      "check.sh",
+      [
+        `echo "SCRIPT ERROR: Failed to load script res://sim/world.gd" >&2`,
+        `echo "SCRIPT ERROR: Failed to load script res://sim/world.gd" >&2`,
+        `i=0; while [ $i -lt 3000 ]; do echo "ok $i some ordinary passing output"; i=$((i+1)); done`,
+        `echo "1434 tests, 8 failing"`,
+        `exit 1`,
+      ].join("\n") + "\n",
+      "a long red suite"
+    );
+    const tip = await git(repo, "rev-parse", "HEAD");
+    await git(repo, "checkout", "-q", "main");
+
+    const gate = await runFeatureGate(project, feature);
+    expect(gate.ok).toBe(false);
+    expect(gate.sha).toBe(tip);
+    expect(gate.output).not.toContain("Failed to load script"); // far from the tail
+    const report = featureGateFailure(feature, project, gate);
+    expect(report.match(/Failed to load script/g)).toHaveLength(1); // de-duplicated
+    expect(report).toContain("1434 tests, 8 failing");
+    expect(report).not.toContain("ok 5 some ordinary"); // the noise stays out
   }, 30_000);
 
   it("passes when the assembled branch is green", async () => {

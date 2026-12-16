@@ -24,6 +24,7 @@ import {
   fileLandResolutionTask,
   isResolutionTask,
   shipFeature,
+  fileGateFixTask,
 } from "./featureSync";
 import {
   getProject,
@@ -43,7 +44,7 @@ import {
   getTaskDeps,
 } from "./store";
 import { startInitialTurn, startResumeTurn } from "./runner";
-import { runGate, gateIsAdvisory, runFeatureGate, featureGateFailure, runTestsIn } from "./gates";
+import { runGate, gateIsAdvisory, runFeatureGate, featureGateFailure, runTestsIn, type FeatureGateResult } from "./gates";
 import { mergeTask, fastForwardWorktree, worktreeSyncStatus, fetchOrigin, landBranch, prepareWorktreeMerge } from "./git";
 import { createBranchPr, buildFeaturePrBody, prState } from "./github";
 import { buildConflictPrompt } from "./agents/shared";
@@ -134,6 +135,10 @@ declare global {
         waiters: Map<string, (() => void)[]>;
         /** Per project, when the in-flight line was last emitted — see reportInFlight. */
         lastInFlight: Map<string, number>;
+        /** Features whose feature gate is running in the background — see maybeOpenPr. */
+        featureGating: Set<string>;
+        /** Finished feature gates waiting for the next pass to act on them. */
+        featureGateResults: Map<string, FeatureGateResult>;
       }
     | undefined;
 }
@@ -148,7 +153,12 @@ function state() {
       usageNotedUntil: 0,
       waiters: new Map(),
       lastInFlight: new Map(),
+      featureGating: new Set(),
+      featureGateResults: new Map(),
     };
+  // A dev HMR reload keeps the old object, which may predate these.
+  global.__orchAutopilot.featureGating ??= new Set();
+  global.__orchAutopilot.featureGateResults ??= new Map();
   return global.__orchAutopilot;
 }
 
@@ -379,6 +389,18 @@ async function driveFeature(project: Project, feature: Feature): Promise<void> {
     publishGlobal(t.id, { type: "task_updated" });
   }
 
+  // 0.6 Lift any feature-gate block left by the code before maybeOpenPr filed
+  //     fix tasks. That block sat on whichever member finished last, and once
+  //     the member was resumed it could never land its own commits (blocked
+  //     means never settled) while the feature gate — which only runs with
+  //     every member done — never ran to clear it. A red gate is now a fix task.
+  for (const t of featureMembers(feature.id)) {
+    if (!isFeatureGateBlock(t.blocked_reason)) continue;
+    updateTask(t.id, { blocked_reason: "", awaiting_input: 0, gate_retry_at: 0 });
+    trace("autopilot", `UNBLOCK task=${t.id} — a feature-gate failure is the fix task's job now, not this member's`);
+    publishGlobal(t.id, { type: "task_updated" });
+  }
+
   // 1 + 2. Start what can start, then gate what has finished — CONTINUOUSLY,
   //        not as two batched phases.
   //
@@ -469,16 +491,19 @@ function reportInFlight(projectId: string): void {
       trace("autopilot", `IN-FLIGHT feature="${feature.name}" gating ${gating.map(withAge).join(" · ")}`);
     } else if (running.length) {
       trace("autopilot", `IN-FLIGHT feature="${feature.name}" ${running.length} turn(s) running: ${running.map(withAge).join(" · ")}`);
+    } else if (st.featureGating.has(feature.id)) {
+      // Runs in the background now (see maybeOpenPr), so it outlives the pass.
+      trace("autopilot", `IN-FLIGHT feature="${feature.name}" feature gate running on ${feature.branch}`);
     } else if (!outstanding.length && members.length) {
       // Every member landed and the pass hasn't returned: it is inside the tail
-      // of maybeOpenPr — the feature gate, then the PR, then (if this instance
-      // finishes plans) the ship. Minutes of real work that used to look like a
-      // finished feature sitting still.
+      // of maybeOpenPr — the PR, then (if this instance finishes plans) the
+      // ship. Minutes of real work that used to look like a finished feature
+      // sitting still.
       const last = members.reduce((a, b) => (a.updated_at > b.updated_at ? a : b));
       trace(
         "autopilot",
         `IN-FLIGHT feature="${feature.name}" all ${members.length} members landed ${relAge(last.updated_at)} — ` +
-          `finishing: feature gate${feature.pr_url ? "" : " → PR"}${resolveFeatures().autopilotShip ? " → ship" : ""}`
+          `finishing: ${feature.pr_url ? "" : "PR → "}${resolveFeatures().autopilotShip ? "ship" : "done"}`
       );
     }
   }
@@ -515,7 +540,8 @@ function reportDisposition(feature: Feature): void {
   const summary =
     `feature="${feature.name}" ${members.length} members: ${done.length} done, ${running.length} running, ` +
     `${gating.length} gating, ${ready.length} ready, ${parked.length} parked(auto-retry), ` +
-    `${blocked.length} blocked(needs you), ${suggested.length} suggested`;
+    `${blocked.length} blocked(needs you), ${suggested.length} suggested` +
+    (state().featureGating.has(feature.id) ? ", feature gate running" : "");
 
   const outstanding = members.filter((t) => !isDone(t) && !t.suggested);
   const moving = running.length + gating.length + ready.length;
@@ -1049,19 +1075,49 @@ async function maybeOpenPr(project: Project, feature: Feature): Promise<void> {
   }
   const members = featureMembers(feature.id);
   if (!members.length) return;
+  const st = state();
   const outstanding = members.filter(
     (t) => !t.suggested && t.status !== "done" && t.status !== "cancelled"
   );
-  if (outstanding.length) return;
+  if (outstanding.length) {
+    // A verdict about a branch that has since gained work is about nothing.
+    st.featureGateResults.delete(feature.id);
+    return;
+  }
 
   // Every member passed its own gate in its own worktree. That says nothing
   // about the branch they were all merged into, and a green-in-isolation set
   // CAN assemble into a red branch with no git conflict to warn anyone. Prove
   // the integration branch runs before handing it over as finished work.
-  const gate = await runFeatureGate(project, feature);
+  //
+  // In the BACKGROUND. The gate is the whole suite (10-30 minutes on a real
+  // project) and sweepOnce drives features one after another, so awaiting it
+  // here held every other feature — accepting suggestions, starting ready
+  // tasks, gating finished ones — behind one feature's test run. Start it,
+  // return, and act on the result in the pass its completion triggers: the
+  // acting stays inside a serialized sweep, so it can't race another pass's
+  // PR or ship. A pass that finds it still running simply moves on.
+  const gate = st.featureGateResults.get(feature.id);
+  if (!gate) {
+    if (st.featureGating.has(feature.id)) return;
+    st.featureGating.add(feature.id);
+    trace("autopilot", `FEATURE-GATE-START feature="${feature.name}" ${feature.branch}`);
+    const t0 = Date.now();
+    void runFeatureGate(project, feature)
+      .catch((e): FeatureGateResult => ({ ok: false, ran: false, inconclusive: true, output: (e as Error).message }))
+      .then((r) => {
+        trace("autopilot", `FEATURE-GATE-DONE feature="${feature.name}" ${r.ok ? "green" : r.inconclusive ? "inconclusive" : "red"} in ${secs(t0)}`);
+        st.featureGateResults.set(feature.id, r);
+      })
+      .finally(() => {
+        st.featureGating.delete(feature.id);
+        void sweep(project.id).catch(() => {});
+      });
+    return;
+  }
+  st.featureGateResults.delete(feature.id);
   if (!gate.ok) {
-    const last = members[members.length - 1];
-    if (last) block(last, featureGateFailure(feature, project, gate));
+    featureGateRed(project, feature, members, gate);
     return;
   }
 
@@ -1114,6 +1170,53 @@ async function maybeOpenPr(project: Project, feature: Feature): Promise<void> {
         `but autopilot could not open the feature PR: ${res.error ?? "unknown error"}\n\n` +
         `Nothing here needs redoing. Use "Open PR" on the feature once that is fixed.`
     );
+}
+
+/**
+ * A red feature gate becomes a fix task, never a blocked member.
+ *
+ * Blocking the last member was a dead end twice over: nothing ever fixed the
+ * branch (the batch fix was filed by hand, five times in one night), and a
+ * blocked member that a message then resumed could not land its own commits
+ * while the gate that would clear it never re-ran. The fix task is an ordinary
+ * member, so the feature is outstanding until it lands, and then maybeOpenPr
+ * gates the branch again by itself.
+ */
+function featureGateRed(project: Project, feature: Feature, members: Task[], gate: FeatureGateResult): void {
+  const last = members[members.length - 1];
+  // "I could not check" is not "this is broken": nothing to fix, and every
+  // member is done, so the next sweep simply gates again. Said once.
+  if (gate.inconclusive) {
+    traceWarn("autopilot", `FEATURE-GATE-INCONCLUSIVE feature="${feature.name}": ${gate.output.split("\n")[0]}`);
+    if (last) noteOnce(last, `⚠ ${featureGateFailure(feature, project, gate)}\n\nAutopilot tries again on its next pass.`);
+    return;
+  }
+  const res = fileGateFixTask(project, feature, gate);
+  if (!res.filed) {
+    // Only reachable for a sha that already had its fix: an open fix makes the
+    // feature outstanding, so maybeOpenPr never gets here. That fix closed and
+    // left this exact commit red — another lap would end the same way.
+    parkFeature(
+      feature,
+      `The assembled branch is still red at ${gate.sha?.slice(0, 10) ?? "its tip"}, and the fix task autopilot filed for ` +
+        `that commit closed without fixing it. This one needs you: fix ${feature.branch}, or file a task in this feature.`
+    );
+    return;
+  }
+  trace("autopilot", `FEATURE-GATE-RED feature="${feature.name}" → fix=${res.task.id} "${res.task.title}"`);
+  publishGlobal(res.task.id, { type: "task_updated" });
+  if (last)
+    noteOnce(
+      last,
+      `⚠ The assembled \`${feature.branch}\` failed the feature gate, so this feature was not shipped. ` +
+        `Autopilot filed "${res.task.title}" to fix it; once that lands the gate runs again by itself. ` +
+        `Nothing here needs you.`
+    );
+}
+
+/** A block the pre-fix-task maybeOpenPr wrote — featureGateFailure's wording. */
+function isFeatureGateBlock(reason: string): boolean {
+  return /^`[^\n]*` fails on \S+, so this feature was not shipped\./.test(reason) || reason.startsWith("The feature gate could not run: ");
 }
 
 // ---------- small helpers ----------

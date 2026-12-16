@@ -324,24 +324,99 @@ describe("autopilot scheduler", () => {
   // about the branch they were all merged into. A green-in-isolation set CAN
   // assemble into a red branch with no git conflict anywhere to warn anyone —
   // that is exactly how a feature shipped and broke cross-platform determinism.
-  it("refuses to open the PR when the assembled feature branch fails its tests", async () => {
+  //
+  // A red assembled branch files ONE fix task in the feature and blocks nobody.
+  // The fix lands, every member is done again, the gate re-runs — and here it is
+  // still red at the SAME sha, which must not file a second fix (a fix that left
+  // the commit red would only go round again): it goes to the human instead.
+  it("refuses to open the PR when the assembled branch fails, and files exactly one fix task", async () => {
     const { project, feature, tasks } = await planFixture(2);
-    featureGateMock.mockResolvedValue({ ok: false, ran: true, output: "determinism BROKEN" });
+    featureGateMock.mockResolvedValue({
+      ok: false,
+      ran: true,
+      output: "determinism BROKEN\n1434 tests, 8 failing",
+      sha: "a".repeat(40),
+    });
     ensureAutopilot();
     await sweep(project.id);
 
-    await vi.waitFor(() => expect(featureGateMock).toHaveBeenCalled(), { timeout: 20_000 });
-    // Members still landed on the integration branch — the branch is the unit
-    // that is refused, not each task's work.
-    await vi.waitFor(() => expect(tasks.every((t) => getTask(t.id)!.status === "done")).toBe(true), { timeout: 20_000 });
-
+    // The second red verdict for the same sha parks the feature.
+    await vi.waitFor(() => expect(getFeature(feature.id)!.sync_conflict).toMatch(/still red/), { timeout: 20_000 });
+    expect(featureGateMock.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(prMock).not.toHaveBeenCalled();
     expect(getFeature(feature.id)!.pr_url).toBe("");
-    // The refusal reaches the user rather than a log.
-    const blocked = tasks.map((t) => getTask(t.id)!).filter((t) => t.blocked_reason);
-    expect(blocked).toHaveLength(1);
-    expect(blocked[0].blocked_reason).toContain("determinism BROKEN");
+
+    const members = featureMembers(feature.id);
+    const fixes = members.filter((t) => t.title.startsWith("Feature gate: fix the assembled"));
+    expect(fixes).toHaveLength(1);
+    const fix = fixes[0];
+    expect(fix.title).toBe(`Feature gate: fix the assembled ${feature.name} branch (8 of 1434 tests failing)`);
+    expect(fix).toMatchObject({ priority: "hi", suggested: 0, model: "opus", reasoning: "think" });
+    expect(fix.description).toContain("determinism BROKEN");
+    expect(fix.description).toContain("a".repeat(40));
+    expect(fix.status).toBe("done"); // accepted, run and landed unattended
+
+    // Nobody is blocked for it — a block here is what deadlocked the feature.
+    expect(members.every((t) => !t.blocked_reason && !t.awaiting_input)).toBe(true);
+    // The member that finished last is told, once, in its transcript.
+    const notes = tasks.flatMap((t) => listMessages(t.id)).filter((m) => m.content.includes(fix.title));
+    expect(notes).toHaveLength(1);
   }, 40_000);
+
+  it("re-runs the feature gate once the fix task lands, and opens the PR when it is green", async () => {
+    const { project, feature } = await planFixture(1);
+    featureGateMock
+      .mockResolvedValueOnce({ ok: false, ran: true, output: "boom", sha: "b".repeat(40) })
+      .mockResolvedValue({ ok: true, ran: true, output: "", sha: "c".repeat(40) });
+    ensureAutopilot();
+    await sweep(project.id);
+
+    await vi.waitFor(() => expect(getFeature(feature.id)!.pr_url).toBe("https://example/pull/7"), { timeout: 20_000 });
+    const fix = featureMembers(feature.id).find((t) => t.title.startsWith("Feature gate: fix the assembled"))!;
+    expect(fix.title).toContain("(test command failed)");
+    expect(fix.status).toBe("done");
+    expect(featureGateMock).toHaveBeenCalledTimes(2);
+  }, 40_000);
+
+  // Written by the code before fix tasks: featureGateFailure's text as a block
+  // on the last member. Resumed by a message, that member could never land its
+  // own commits (blocked = never settled) while the gate that would clear it
+  // only runs with every member done. Lifted on the next pass.
+  it("lifts a feature-gate block left by the old code, so the member lands", async () => {
+    const { project, feature, tasks } = await planFixture(1);
+    updateTask(tasks[0].id, {
+      started: 1,
+      status: "in_progress",
+      awaiting_input: 1,
+      blocked_reason: `\`npm test\` fails on ${feature.branch}, so this feature was not shipped.\n\nEvery task passed…`,
+    });
+    ensureAutopilot();
+    await sweep(project.id);
+
+    await vi.waitFor(() => expect(getTask(tasks[0].id)!.status).toBe("done"), { timeout: 20_000 });
+    expect(getTask(tasks[0].id)!).toMatchObject({ blocked_reason: "", awaiting_input: 0 });
+  }, 40_000);
+
+  // The feature gate is the whole suite — 10-30 minutes on a real project — and
+  // sweepOnce walks features in order, so awaiting it held every other feature
+  // behind one feature's test run.
+  it("a feature gate in flight does not hold up another feature in the same sweep", async () => {
+    const { project, feature, tasks } = await planFixture(1);
+    updateTask(tasks[0].id, { started: 1, status: "done" });
+    featureGateMock.mockImplementation((_p: unknown, f: { id: string }) =>
+      f.id === feature.id ? new Promise(() => {}) : Promise.resolve({ ok: true, ran: true, output: "" })
+    );
+    const other = updateFeature(createFeature({ project_id: project.id, name: "Second" }).id, { autopilot: 1 })!;
+    const late = createTask({ project_id: project.id, feature_id: other.id, title: "Filed late", suggested: true });
+    runTurnMock.mockImplementation(async function* (task: { id: string }) {
+      yield { type: "session", sessionId: `s-${task.id}` };
+      await new Promise(() => {});
+    });
+
+    await sweep(project.id); // returns — it would never have, awaiting that gate
+    expect(featureGateMock).toHaveBeenCalled();
+    expect(getTask(late.id)!.suggested).toBe(0);
+  }, 20_000);
 
   // Finishing the plan. Approving a seven-feature chain and then being asked to
 // click Merge between every pair of features is latency, not safety — there is
@@ -394,7 +469,7 @@ describe("autopilot finishes the plan when ORCH_FEATURE_AUTOPILOT_SHIP is on", (
   it("never ships a feature whose assembled branch is red", async () => {
     process.env.ORCH_FEATURE_AUTOPILOT_SHIP = "1";
     const { project, feature } = await planFixture(1);
-    featureGateMock.mockResolvedValue({ ok: false, ran: true, output: "determinism BROKEN" });
+    featureGateMock.mockResolvedValue({ ok: false, ran: true, output: "determinism BROKEN", sha: "d".repeat(40) });
     ensureAutopilot();
     await sweep(project.id);
 
