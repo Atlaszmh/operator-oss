@@ -785,7 +785,7 @@ async function land(project: Project, feature: Feature, task: Task): Promise<voi
   }
 
   if (preSync.behind > 0) {
-    const retest = await runTestsIn(project, task.worktree_path);
+    const retest = await runTestsIn(project, task.worktree_path, `task:${task.id}`);
     if (retest.ran && !retest.ok) {
       const attempts = task.gate_attempts + 1;
       if (attempts > AUTOPILOT_ATTEMPTS) {

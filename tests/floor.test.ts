@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { floorPhase, parseTrace, type FloorEvent, type FloorFeature, type FloorTask, type PhaseInput } from "@/lib/floor";
 import { trace, recentTraces, subscribeTrace } from "@/lib/trace";
+import { shipEnded, shipNow, shipStepStarted, testingSince, whileTesting } from "@/lib/liveWork";
 import { EMPTY, RECV, TAG_H, WALL, apply, describeOp, layoutScene, stationFor, isSubagent, type FloorState } from "@/app/floor/model";
 import { createDemo } from "@/app/floor/demo";
 
@@ -67,20 +68,33 @@ describe("the timeline as floor ops", () => {
 
 describe("a ship in progress", () => {
   const op = (id: number, kind: string, text: string) => ({ id, at: Date.now(), kind, text, feature: "Tide tables", warn: false });
-  const step = (ops: ReturnType<typeof op>[]) => layoutScene([], [], {}, ops, Date.now()).shipStep.get("Tide tables");
-
-  it("shows the step it is on, and stops when the ship lands or fails", () => {
-    const gate = op(1, "SHIP-STEP", 'feature="Tide tables" gate — Checking feature/tide-tables runs (npm test -- --run)');
-    const merge = op(2, "SHIP-STEP", 'feature="Tide tables" merge — Merging into main');
-    expect(step([gate])).toBe("gate");
-    expect(step([gate, merge])).toBe("merge");
-    expect(step([gate, merge, op(3, "SHIPPED", 'feature="Tide tables" into main (by hand)')])).toBeUndefined();
-    expect(step([gate, op(3, "SHIP-FAILED", 'feature="Tide tables" — the feature gate is red')])).toBeUndefined();
+  const tide = (shipStep: string): FloorFeature => ({
+    id: "f1", key: "CH-F1", projectId: "p", name: "Tide tables", description: "", context: "", color: "", branch: "", prUrl: "",
+    autopilot: true, shippedAt: 0, archived: false, note: "", total: 1, done: 1, merged: 1, running: 0, suggested: 0, awaiting: 0, blocked: 0,
+    testingSince: 0, shipStep, shipStepSince: 0,
   });
 
-  it("gives up on a ship that went quiet", () => {
-    const stale = { ...op(1, "SHIP-STEP", 'feature="Tide tables" gate — Checking'), at: Date.now() - 3600_000 };
-    expect(step([stale])).toBeUndefined();
+  it("shows the step the server says it is on, however long ago the timeline last spoke", () => {
+    const hourOld = { ...op(1, "SHIP-STEP", 'feature="Tide tables" gate — Checking'), at: Date.now() - 3600_000 };
+    expect(layoutScene([], [tide("gate")], {}, [hourOld], Date.now()).shipStep.get("Tide tables")).toBe("gate");
+    expect(layoutScene([], [tide("")], {}, [hourOld], Date.now()).shipStep.get("Tide tables")).toBeUndefined();
+  });
+
+  it("is live while the work runs and forgets it when the work ends, even on a throw", async () => {
+    let release = () => {};
+    const run = whileTesting("feature:f1", () => new Promise<void>((r) => (release = r)));
+    expect(testingSince("feature:f1")).toBeGreaterThan(0);
+    release();
+    await run;
+    expect(testingSince("feature:f1")).toBe(0);
+    await expect(whileTesting("task:t1", () => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
+    expect(testingSince("task:t1")).toBe(0);
+
+    shipStepStarted("f1", "gate");
+    shipStepStarted("f1", "merge");
+    expect(shipNow("f1")?.step).toBe("merge");
+    shipEnded("f1");
+    expect(shipNow("f1")).toBeUndefined();
   });
 
   it("keeps the project's test command out of the radio line", () => {
@@ -106,7 +120,7 @@ describe("several workers at one station", () => {
   const task = (id: string): FloorTask => ({
     id, key: `CH-T${id}`, projectId: "p", featureId: null, title: id, description: "", priority: "med", status: "in_progress",
     phase: "building", asking: false, agent: "claude", model: null, outcome: "", blocked: "", retryAt: 0, attempts: 0,
-    merged: false, prUrl: "", since: 0,
+    merged: false, prUrl: "", since: 0, testingSince: 0,
   });
   // Everyone mid-`npm test`, so everyone is at the terminals.
   const atTerminals = (n: number) => {
@@ -155,11 +169,13 @@ describe("receiving, shelved by feature", () => {
   const feature = (id: string): FloorFeature => ({
     id, key: `CH-F${id}`, projectId: "p", name: `Feature ${id}`, description: "", context: "", color: "", branch: "", prUrl: "",
     autopilot: false, shippedAt: 0, archived: false, note: "", total: 0, done: 0, merged: 0, running: 0, suggested: 0, awaiting: 0, blocked: 0,
+    testingSince: 0, shipStep: "", shipStepSince: 0,
   });
   let n = 0;
   const task = (featureId: string | null, phase: FloorTask["phase"] = "queued", key = ++n): FloorTask => ({
     id: `t${key}`, key: `CH-T${key}`, projectId: "p", featureId, title: "", description: "", priority: "med", status: "not_started",
     phase, asking: false, agent: "claude", model: null, outcome: "", blocked: "", retryAt: 0, attempts: 0, merged: false, prUrl: "", since: 0,
+    testingSince: 0,
   });
   const lay = (tasks: FloorTask[], features: FloorFeature[]) => layoutScene(tasks, features, {}, [], 0);
 

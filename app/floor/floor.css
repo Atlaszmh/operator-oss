@@ -146,6 +146,8 @@
 .ph-building .fl-box-body::after{right:-2px; transform:skewX(24deg); border-radius:0 2px 0 0;}
 .fl-box.asking .fl-badge,.ph-needs_you .fl-badge{background:#ff6a45; animation:fl-bounce .7s ease-in-out infinite alternate;}
 .ph-needs_you .fl-box-body{box-shadow:inset 0 -5px 0 rgba(0,0,0,.15), 0 0 0 2px #ff6a45, 0 0 14px rgba(255,106,69,.65);}
+.ph-review.st-wait .fl-box-body{filter:saturate(.6) brightness(.8);}
+.fl-timer{position:absolute; left:50%; bottom:-11px; transform:translateX(-50%); padding:0 3px; border-radius:3px; font:700 8.5px/11px var(--mono); font-style:normal; white-space:nowrap; color:#1a1204; background:#f5a623; box-shadow:0 0 6px rgba(245,166,35,.6);}
 .ph-review.st-tests .fl-box-body::after{content:""; position:absolute; left:0; right:0; top:0; height:3px; background:#f5a623; box-shadow:0 0 8px #f5a623; animation:fl-scan 1s ease-in-out infinite alternate;}
 .ph-review .fl-badge{background:#f5a623; font-size:9px;}
 .ph-parked .fl-box-body{filter:saturate(.55) brightness(.85);}
@@ -210,6 +212,8 @@
 .fl-pallet.sel{box-shadow:inset 0 0 0 1.5px #fff, inset 4px 0 0 var(--pc);}
 .fl-pallet.fs-plan{opacity:.7; box-shadow:inset 0 0 0 1px rgba(255,255,255,.14), inset 3px 0 0 rgba(200,151,90,.6);}
 .fl-pallet.fs-pr,.fl-pallet.fs-landed{box-shadow:inset 0 0 0 1px rgba(56,211,159,.55), inset 3px 0 0 #38d39f, 0 0 16px rgba(56,211,159,.14);}
+/* After the status colours, so a running suite outranks "all landed". */
+.fl-pallet.testing{box-shadow:inset 0 0 0 1.5px #f5a623, inset 3px 0 0 #f5a623, 0 0 18px rgba(245,166,35,.25);}
 .fl-pallet.fs-parked{box-shadow:inset 0 0 0 1px rgba(255,106,69,.6), inset 3px 0 0 #ff6a45;}
 
 .fl-fx{position:absolute; z-index:20; padding:2px 6px; border-radius:4px; font:800 10px/1.4 var(--mono); letter-spacing:.04em; white-space:nowrap; pointer-events:none; animation:fl-float 2.3s ease-out forwards;}

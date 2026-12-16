@@ -108,6 +108,7 @@ export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
       merged: false,
       prUrl: "",
       since: Date.now(),
+      testingSince: 0,
     };
     tasks.push(t);
     sim.set(t.id, { left: 0, stage: 0, cur: null, sub: null, askLeft: 0, asked: false });
@@ -137,6 +138,9 @@ export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
       suggested: 0,
       awaiting: 0,
       blocked: 0,
+      testingSince: 0,
+      shipStep: "",
+      shipStepSince: 0,
       ship: 0,
     };
     features.push(f);
@@ -236,10 +240,12 @@ export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
   function stepReview(t: FloorTask, s: Sim, f: FloorFeature) {
     if (s.stage === 0) {
       op("TESTS-START", `task=${t.id} npm test`, { taskId: t.id });
+      t.testingSince = Date.now();
       Object.assign(s, { stage: 1, left: 4 });
     } else if (--s.left > 0) {
       return;
     } else if (s.stage === 1) {
+      t.testingSince = 0;
       if (Math.random() < 0.12 && t.attempts < 2) {
         op("TESTS-RED", `task=${t.id} red in 41.3s — review skipped, feedback goes back to the task`, { taskId: t.id });
         return rework(t);
@@ -275,16 +281,22 @@ export function createDemo(emit: (ev: FloorEvent) => void, crowd = 4) {
   function stepShip(f: FloorFeature & { ship: number }) {
     f.ship++;
     const at = (n: number) => f.ship === n * 2 - 1;
-    if (at(1)) op("SHIP-STEP", `feature="${f.name}" gate — Checking ${f.branch} runs (npm test)`, { feature: f.name });
-    else if (at(2)) {
+    const stepTo = (step: string) => Object.assign(f, { shipStep: step, shipStepSince: Date.now(), testingSince: step === "gate" ? Date.now() : 0 });
+    if (at(1)) {
+      op("SHIP-STEP", `feature="${f.name}" gate — Checking ${f.branch} runs (npm test)`, { feature: f.name });
+      stepTo("gate");
+    } else if (at(2)) {
       f.prUrl = "#demo";
       op("PR-OPENED", `feature="${f.name}" https://github.com/demo/${slug(f.name)}/pull/${10 + nFeature}`, { feature: f.name });
     } else if (at(3)) {
       op("SHIP-STEP", `feature="${f.name}" merge — Merging into main`, { feature: f.name });
+      stepTo("merge");
       op("MERGE", `${f.branch} → main`);
-    } else if (at(4)) op("SHIP-STEP", `feature="${f.name}" sync — Catching up the other feature branches`, { feature: f.name });
-    else if (at(5)) {
-      Object.assign(f, { shippedAt: Date.now(), archived: true });
+    } else if (at(4)) {
+      op("SHIP-STEP", `feature="${f.name}" sync — Catching up the other feature branches`, { feature: f.name });
+      stepTo("sync");
+    } else if (at(5)) {
+      Object.assign(f, { shippedAt: Date.now(), archived: true, shipStep: "" });
       totals.featuresShipped++;
       op("SHIPPED", `feature="${f.name}" into main in 96.4s`, { feature: f.name });
       const next = planNext();

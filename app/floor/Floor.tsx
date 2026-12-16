@@ -169,27 +169,32 @@ function Worker({ task, x, y, row, hat, bubble, atStation, busy, selected, onCli
   );
 }
 
-function Box({ t, x, y, s, color, stage, selected, onClick }: {
-  t: FloorTask; x: number; y: number; s?: number; color: string; stage?: "tests" | "review"; selected: boolean; onClick: () => void;
+function Box({ t, x, y, s, color, stage, now, selected, onClick }: {
+  t: FloorTask; x: number; y: number; s?: number; color: string; stage?: "tests" | "review"; now: number; selected: boolean; onClick: () => void;
 }) {
+  // At the rig a box is either under test (a live clock) or waiting its turn.
+  const gate = stage === "review" ? "review" : t.testingSince ? "tests" : "wait";
   const badge =
     t.phase === "needs_you" ? "!" : t.asking ? "?" : t.phase === "parked" ? "⏳" : t.phase === "hold" ? "⏸"
-      : t.phase === "done" ? "✓" : t.phase === "idle" ? "z" : t.phase === "review" && stage === "review" ? "🔍" : null;
+      : t.phase === "done" ? "✓" : t.phase === "idle" ? "z" : t.phase === "review" && gate === "review" ? "🔍" : null;
   return (
     <button
-      className={`fl-ent fl-box ph-${t.phase}${t.phase === "review" ? ` st-${stage ?? "tests"}` : ""}${t.asking ? " asking" : ""}${selected ? " sel" : ""}`}
+      className={`fl-ent fl-box ph-${t.phase}${t.phase === "review" ? ` st-${gate}` : ""}${t.asking ? " asking" : ""}${selected ? " sel" : ""}`}
       style={{ ...at(x, y, s), "--pc": color } as CSSProperties}
       onClick={stop(onClick)}
-      title={`${t.key} · ${t.title} — ${PHASE_SHORT[t.phase]}`}
+      title={`${t.key} · ${t.title} — ${t.phase === "review" ? GATE_TEXT[gate] : PHASE_SHORT[t.phase]}`}
     >
       <i className="fl-box-body">
         <i className="fl-box-tape" />
         <b>{t.key.split("-").pop()}</b>
       </i>
       {badge && <em className="fl-badge">{badge}</em>}
+      {t.phase === "review" && gate === "tests" && <em className="fl-timer">🧪 {fmtDur(now - t.testingSince)}</em>}
     </button>
   );
 }
+
+const GATE_TEXT = { tests: "tests running", wait: "waiting for the test rig", review: "with the reviewer" } as const;
 
 // ---------- the building itself (static) ----------
 
@@ -257,8 +262,10 @@ function TaskCard({ t, project, feature, live, stage, ops, now, demo, keyOf, onS
   t: FloorTask; project?: FloorProject; feature?: FloorFeature; live?: Live; stage?: "tests" | "review"; ops: FloorOp[];
   now: number; demo: boolean; keyOf: (id?: string) => string; onSelect: (s: Sel) => void;
 }) {
-  const where = t.phase === "review" ? `At the gate — ${stage === "review" ? "with the reviewer" : "tests running"}`
-    : t.asking ? "On the bench — the agent is waiting on your answer" : PHASE_TEXT[t.phase];
+  const where = t.phase === "review" && t.testingSince && stage !== "review"
+    ? `At the gate — 🧪 tests running for ${fmtDur(now - t.testingSince)}, still going`
+    : t.phase === "review" ? `At the gate — ${GATE_TEXT[stage === "review" ? "review" : "wait"]} · ${fmtDur(now - t.since)}`
+    : `${t.asking ? "On the bench — the agent is waiting on your answer" : PHASE_TEXT[t.phase]} · ${fmtDur(now - t.since)}`;
   const trail = ops.filter((o) => o.taskId === t.id).slice(-6).reverse();
   const acts = [...(live?.acts ?? [])].reverse();
   return (
@@ -269,7 +276,7 @@ function TaskCard({ t, project, feature, live, stage, ops, now, demo, keyOf, onS
         {project && <span className="fl-pill" style={{ color: project.color }}>{project.icon} {project.name}</span>}
       </div>
       <h2>{t.title}</h2>
-      <p className="fl-where">{where} · {fmtDur(now - t.since)}</p>
+      <p className="fl-where">{where}</p>
       {t.blocked && <p className="fl-warn">{t.blocked}</p>}
       {t.outcome && <p className="fl-outcome">“{t.outcome}”</p>}
       {feature && <Row k="feature"><button className="fl-link" onClick={() => onSelect({ kind: "feature", id: feature.id })}>{feature.name}</button></Row>}
@@ -329,7 +336,8 @@ function FeatureCard({ f, project, members, status, shipStep, ops, now, demo, ke
         {f.done}/{f.total} landed{f.running ? ` · ${f.running} being built` : ""}{f.awaiting ? ` · ${f.awaiting} need you` : ""}
         {f.suggested ? ` · ${f.suggested} proposed` : ""}{f.shippedAt ? ` · shipped ${fmtDur(now - f.shippedAt)} ago` : ""}
       </p>
-      {shipStep && <p className="fl-shipping">🚛 Shipping now — {SHIP_STEPS.map((s) => <span key={s} className={s === shipStep ? "now" : ""}>{s}</span>)}</p>}
+      {shipStep && <p className="fl-shipping">🚛 Shipping now — {SHIP_STEPS.map((s) => <span key={s} className={s === shipStep ? "now" : ""}>{s}</span>)} · {fmtDur(now - f.shipStepSince)}</p>}
+      {!!f.testingSince && <p className="fl-shipping">🧪 Full test suite running on the assembled branch for {fmtDur(now - f.testingSince)}, still going</p>}
       {f.note && <p className="fl-warn">{f.note}</p>}
       {f.branch && <Row k="branch"><code>{f.branch}</code></Row>}
       {f.prUrl && !demo && <Row k="PR"><a className="fl-link" href={f.prUrl} target="_blank" rel="noreferrer">{f.prUrl.replace(/^https:\/\/github\.com\//, "")} ↗</a></Row>}
@@ -506,9 +514,11 @@ export default function Floor() {
 
   const count = (p: Phase) => tasks.filter((t) => t.phase === p).length;
   const needs = count("needs_you") + tasks.filter((t) => t.asking).length;
+  const testingNow = tasks.filter((t) => t.testingSince).length + features.filter((f) => f.testingSince).length;
   const stats: [string, string, number, string][] = [
     ["🔨", "working", count("building"), "shop"],
     ["🔍", "in review", count("review") + count("parked"), "qa"],
+    ["🧪", "testing", testingNow, "qa"],
     ["🛎", "need you", needs, "alert"],
     ["📥", "queued", count("queued"), "recv"],
     ["🚚", "done · 24h", totals.doneToday, "ship"],
@@ -526,7 +536,7 @@ export default function Floor() {
     return null;
   };
   const reviewing = tasks.filter((t) => t.phase === "review");
-  const testing = reviewing.some((t) => scene.stage.get(t.id) !== "review");
+  const testing = testingNow > 0;
   const withLint = reviewing.some((t) => scene.stage.get(t.id) === "review");
   const lastShip = [...ops].reverse().find((o) => o.kind === "SHIP-STEP" || o.kind === "SHIPPED");
   const staffBusy: Record<StaffId, boolean> = {
@@ -637,13 +647,14 @@ export default function Floor() {
             const stepAt = SHIP_STEPS.findIndex((s) => s === step);
             return (
               <button
-                key={p.f.id} className={`fl-pallet fs-${p.status}${step ? " shipping" : ""}${sel?.kind === "feature" && sel.id === p.f.id ? " sel" : ""}`}
+                key={p.f.id} className={`fl-pallet fs-${p.status}${step ? " shipping" : ""}${p.f.testingSince ? " testing" : ""}${sel?.kind === "feature" && sel.id === p.f.id ? " sel" : ""}`}
                 style={{ left: p.x, top: p.y, "--pc": p.f.color || pc } as CSSProperties}
                 onClick={stop(() => setSel({ kind: "feature", id: p.f.id }))} title={`${p.f.key} · ${p.f.name}`}
               >
                 <span className="n">{p.f.name}</span>
                 <span className="m">
-                  {step ? `🚛 shipping — ${step}` : p.status === "plan" ? `${p.f.suggested} proposed — awaiting approval`
+                  {step ? `🚛 shipping — ${step}${p.f.testingSince ? ` · 🧪 tests ${fmtDur(now - p.f.testingSince)}` : ` · ${fmtDur(now - p.f.shipStepSince)}`}`
+                    : p.f.testingSince ? `🧪 testing the branch · ${fmtDur(now - p.f.testingSince)}` : p.status === "plan" ? `${p.f.suggested} proposed — awaiting approval`
                     : `${p.status === "pr" ? "🏷 PR open · " : p.status === "parked" ? "🚧 " : ""}${p.f.done}/${p.f.total} landed${p.f.running ? ` · ${p.f.running} building` : ""}`}
                 </span>
                 {step
@@ -661,7 +672,7 @@ export default function Floor() {
 
           {tasks.map((t) => {
             const p = scene.boxes.get(t.id);
-            return p && <Box key={t.id} t={t} x={p.x} y={p.y} s={p.s} color={colorOf(t)} stage={scene.stage.get(t.id)} selected={isSel(t.id)} onClick={() => setSel({ kind: "task", id: t.id })} />;
+            return p && <Box key={t.id} t={t} x={p.x} y={p.y} s={p.s} color={colorOf(t)} stage={scene.stage.get(t.id)} now={now} selected={isSel(t.id)} onClick={() => setSel({ kind: "task", id: t.id })} />;
           })}
           {scene.chips.map((c) => (
             <button key={c.id} className="fl-ent fl-chip" style={at(c.x, c.y)} title={c.title} onClick={stop(() => setSel({ kind: "tasks", title: c.title, ids: c.taskIds }))}>{c.label}</button>

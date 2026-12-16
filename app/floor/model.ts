@@ -393,7 +393,6 @@ const BENCH_CAP = 12;
 const STATION_LINES = 5;
 const STATION_LINE_H = 17;
 const STATION_ROW_DY = 26;
-const SHIP_QUIET_MS = 20 * 60_000;
 
 export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: Record<string, Live>, ops: FloorOp[], now: number): Scene {
   const boxes = new Map<string, Pos>();
@@ -418,15 +417,11 @@ export function layoutScene(tasks: FloorTask[], features: FloorFeature[], live: 
     if (op.kind === "TESTS-START" || op.kind === "TURN-END") stage.set(op.taskId, "tests");
     else if (op.kind === "REVIEW-START") stage.set(op.taskId, "review");
   }
+  for (const t of tasks) if (t.testingSince) stage.set(t.id, "tests");
 
-  // Which features are mid-ship, and on which step — until the ship lands or
-  // fails (or goes quiet for long enough that it clearly isn't running).
-  const shipStep = new Map<string, string>();
-  for (const op of ops) {
-    if (!op.feature) continue;
-    if (op.kind === "SHIP-STEP" && now - op.at < SHIP_QUIET_MS) shipStep.set(op.feature, shipStepOf(op));
-    else if (op.kind === "SHIPPED" || op.kind === "SHIP-FAILED") shipStep.delete(op.feature);
-  }
+  // Which features are mid-ship, and on which step. The server knows (lib/
+  // liveWork.ts); guessing from the timeline called a long gate suite a stall.
+  const shipStep = new Map(features.filter((f) => f.shipStep).map((f) => [f.name, f.shipStep]));
 
   // RECEIVING — the queue and the proposals each get a shelf per feature, in
   // plan order, with the tasks filed under no feature on a last shelf of their

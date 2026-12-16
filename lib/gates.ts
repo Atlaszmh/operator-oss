@@ -19,6 +19,7 @@ import { resolveFeatures } from "./features";
 import { GATE_TEST_TIMEOUT_MS } from "./config";
 import type { Feature, GateVerdict, Project, Task } from "./types";
 import { trace, traceWarn, secs } from "./trace";
+import { whileTesting } from "./liveWork";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -98,16 +99,17 @@ interface TestRun {
  * timeout, not a supervised service, so there's nothing for the supervisor to own.
  */
 async function runTests(project: Project, task: Task): Promise<TestRun> {
-  return runTestsIn(project, task.worktree_path);
+  return runTestsIn(project, task.worktree_path, `task:${task.id}`);
 }
 
 /**
  * The project's test command against an arbitrary checkout, memoised on the
  * tree it ran against. Shared by the per-task done gate, the pre-merge re-check
  * and the feature gate, so all three agree on what "the tests pass" means and
- * none of them pays for a run another already did.
+ * none of them pays for a run another already did. `who` ("task:<id>" /
+ * "feature:<id>") is what the Floor shows as testing while the suite runs.
  */
-export async function runTestsIn(project: Project, dir: string): Promise<TestRun> {
+export async function runTestsIn(project: Project, dir: string, who?: string): Promise<TestRun> {
   const cmd = project.test_command?.trim();
   if (!cmd || !dir) return { ran: false, ok: true, output: "" };
 
@@ -117,7 +119,7 @@ export async function runTestsIn(project: Project, dir: string): Promise<TestRun
     if (hit) return { ran: true, ...hit, cached: true };
   }
 
-  const result = await spawnTests(cmd, dir, project);
+  const result = await (who ? whileTesting(who, () => spawnTests(cmd, dir, project)) : spawnTests(cmd, dir, project));
   // Only a run that actually completed is worth remembering — a suite killed by
   // the timeout says nothing repeatable about the tree.
   if (key && !/exceeded .* and was killed/.test(result.output)) {
@@ -419,7 +421,7 @@ export async function runFeatureGate(project: Project, feature: Feature): Promis
   const run = (async () => {
     try {
       return await withTempWorktree(project.repo_path, feature.branch!, `gate-${feature.id}`, async (dir) => {
-        const r = await runTestsIn(project, dir);
+        const r = await runTestsIn(project, dir, `feature:${feature.id}`);
         return { ok: r.ok, ran: r.ran, output: r.output, failures: r.failures, sha: await cleanTreeSha(dir) };
       });
     } catch (e) {

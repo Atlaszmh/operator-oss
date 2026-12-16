@@ -17,6 +17,7 @@ import { hasTurn } from "./abort";
 import { displayKey } from "./keys";
 import { resolveFeatures } from "./features";
 import { recentTraces, type TraceLine } from "./trace";
+import { shipNow, testingSince } from "./liveWork";
 import type { Priority, Status, ToolData } from "./types";
 
 /** Where a task's box is standing.
@@ -61,6 +62,7 @@ export interface FloorTask {
   merged: boolean;
   prUrl: string;
   since: number; // when it entered its current state
+  testingSince: number; // its test suite is running right now, since then (0 = it isn't)
   acts?: FloorAct[]; // building tasks only: the last few tool calls, oldest first
   say?: string; // building tasks only: the agent's last words
 }
@@ -86,6 +88,9 @@ export interface FloorFeature {
   suggested: number;
   awaiting: number;
   blocked: number;
+  testingSince: number; // the assembled branch's suite is running, since then (0 = it isn't)
+  shipStep: string; // the ship step running right now ("" = not shipping)
+  shipStepSince: number;
 }
 
 export interface FloorProject {
@@ -324,6 +329,9 @@ export function floorSnapshot(): FloorSnapshot {
       suggested: Number(f.suggested),
       awaiting: Number(f.awaiting),
       blocked: Number(f.blocked),
+      testingSince: testingSince(`feature:${f.id}`),
+      shipStep: shipNow(f.id)?.step ?? "",
+      shipStepSince: shipNow(f.id)?.since ?? 0,
     })
   );
 
@@ -374,6 +382,7 @@ export function floorSnapshot(): FloorSnapshot {
       merged: t.merged_at > 0,
       prUrl: t.pr_url,
       since: t.state_since || t.updated_at,
+      testingSince: testingSince(`task:${t.id}`),
       ...(phase === "building" ? recentActivity(t.id) : {}),
     };
   });
