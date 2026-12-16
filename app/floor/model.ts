@@ -73,7 +73,7 @@ export const STAFF: Record<StaffId, { name: string; role: string; about: string;
       "Autopilot's scheduler. Walks every approved plan: starts whatever is ready, un-parks what can retry, hands conflicts to a resolver, and pauses the whole floor when the usage window shuts.",
     x: 118,
     y: 750,
-    kinds: ["START", "RESUME", "UNPARK", "USAGE-PAUSED", "USAGE-OK", "STALLED", "CHAIN-START", "CHAIN-FAILED", "CONFLICT-HANDOFF", "PASS-ERROR"],
+    kinds: ["START", "RESUME", "UNPARK", "USAGE-PAUSED", "USAGE-OK", "STALLED", "CHAIN-START", "CHAIN-FAILED", "CONFLICT-HANDOFF", "CLOSED-OUT", "PASS-ERROR"],
   },
   tess: {
     name: "Tess",
@@ -200,6 +200,8 @@ export function describeOp(op: FloorOp, keyOf: (taskId?: string) => string): OpL
       return line("↻", `${k} resumed after a restart`);
     case "CONFLICT-HANDOFF":
       return line("🧩", `${k} hit a merge conflict — resolver task filed`, "bad");
+    case "CLOSED-OUT":
+      return line("🧩", `${k} closed out — its resolver landed the work`, "ok");
     case "FEATURE-PARKED":
       return line("🚧", `${f} parked: ${op.text.replace(/^"[^"]*":?\s*/, "").slice(0, 90)}`, "bad");
     case "STALLED":

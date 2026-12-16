@@ -182,7 +182,7 @@ export function useOrchestrator() {
     usePrefs({ selProj, selTask, selFeature, urlSelRef, setSelProj, setSelTask, setSelFeature });
 
   // ---------- project recaps + landing decision ----------
-  const { recaps, fetchRecap } = useRecaps({ selProj, selTask, tasks, setSelTask, selProjRef });
+  const { recaps, fetchRecap } = useRecaps({ selProj, selTask, selFeature, tasks, setSelTask, selProjRef });
 
   // Load server-backed app defaults (reasoning / permission mode) once.
   useEffect(() => {
@@ -236,7 +236,9 @@ export function useOrchestrator() {
       const url = urlSelRef.current ?? {};
       const active = ps.filter((p) => !p.deprecated);
       const wantProj = url.project ?? persisted.selProj;
-      const wantTask = url.task ?? persisted.selTask;
+      // A ?feature= link must not fall back to the remembered task: "task wins"
+      // below would then open the last session instead of the linked feature.
+      const wantTask = url.task ?? (url.feature ? undefined : persisted.selTask);
       // Never land on a deprecated project — it must be restored before building.
       const persistedActive = active.find((p) => p.id === wantProj)?.id;
       const landProj = persistedActive ?? active[0]?.id ?? null;

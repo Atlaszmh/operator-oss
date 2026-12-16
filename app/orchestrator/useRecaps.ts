@@ -7,9 +7,12 @@ import type { RecapInfo, TaskRow } from "./types";
 // Owns project "where you left off" recaps plus the selection-on-landing logic:
 // fetch/generate a recap when entering a project, sweep stale projects on an
 // interval, and decide whether to land on the recap or auto-pick the first task.
-export function useRecaps({ selProj, selTask, tasks, setSelTask, selProjRef }: {
+export function useRecaps({ selProj, selTask, selFeature, tasks, setSelTask, selProjRef }: {
   selProj: string | null;
   selTask: string | null;
+  /** An open feature page counts as a selection: auto-picking a task over it
+   *  made every feature link bounce straight to the first task. */
+  selFeature: string | null;
   tasks: TaskRow[];
   setSelTask: (id: string | null) => void;
   selProjRef: MutableRefObject<string | null>;
@@ -48,7 +51,7 @@ export function useRecaps({ selProj, selTask, tasks, setSelTask, selProjRef }: {
   // making it impossible to switch tasks. On mobile, no task selected = show the
   // task list, which is exactly what we want.
   useEffect(() => {
-    if (!selProj || selTask) return;
+    if (!selProj || selTask || selFeature) return;
     if (window.matchMedia("(max-width: 760px)").matches) return;
     const info = recaps[selProj];
     if (info === undefined) return; // wait for recap status
@@ -57,7 +60,7 @@ export function useRecaps({ selProj, selTask, tasks, setSelTask, selProjRef }: {
       const first = tasks.find((t) => !t.suggested);
       if (first) setSelTask(first.id);
     }
-  }, [selProj, selTask, recaps, tasks, setSelTask]);
+  }, [selProj, selTask, selFeature, recaps, tasks, setSelTask]);
 
   // A task restored from the URL may have been deleted since. Once the current
   // project's tasks are loaded, drop a selTask that isn't among them so the
