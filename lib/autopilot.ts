@@ -22,6 +22,7 @@ import {
   catchUpWorktree,
   publishProjectBranch,
   fileLandResolutionTask,
+  landResolutionTaskTitle,
   isResolutionTask,
   shipFeature,
 } from "./featureSync";
@@ -364,6 +365,35 @@ async function driveFeature(project: Project, feature: Feature): Promise<void> {
     updateTask(t.id, { blocked_reason: "", awaiting_input: 0 });
     trace("autopilot", `RESUME task=${t.id} — its turn was cut off by a restart`);
     await sendTurn(project, t, RESUME_PROMPT);
+  }
+
+  // 0.45 Close out a member whose conflict RESOLVER has landed its work — the
+  //      "closes itself out" that handOffConflict promises. It has to happen
+  //      here, not at the member's next merge: the only road to that merge runs
+  //      through the gate, and a branch that is already on its base has an empty
+  //      diff, which the gate fails as NO-WORK after a full test run, charged to
+  //      a task that is out of attempts by definition. Two members of one
+  //      feature blocked for a human exactly that way. Checked every pass rather
+  //      than when the backoff elapses, so whatever depends on the member starts
+  //      when the resolver merges instead of half an hour later.
+  const members = featureMembers(feature.id);
+  for (const t of members) {
+    if (!(await landedByResolver(project, members, t))) continue;
+    // Re-read: that was a git round trip, and a human answering the parked
+    // task in the meantime has taken it back — their turn is not ours to close.
+    if (!getTask(t.id)?.blocked_reason) continue;
+    const base = taskBaseBranch(t, project);
+    updateTask(t.id, {
+      status: "done",
+      awaiting_input: 0,
+      blocked_reason: "",
+      gate_retry_at: 0,
+      gate_attempts: 0,
+      merged_at: Date.now(),
+    });
+    trace("autopilot", `CLOSED-OUT task=${t.id} — its resolver landed this work on ${base}`);
+    note(t, `✓ This work reached ${base} through its resolver task, so autopilot closed this one out.`);
+    publishGlobal(t.id, { type: "task_updated" });
   }
 
   // 0.5 Un-park anything autopilot stopped for a TRANSIENT reason whose backoff
@@ -864,11 +894,12 @@ async function askToResolve(
  * files, both tasks eventually marked done by hand.
  *
  * The member is parked TRANSIENTLY rather than blocked outright: when the
- * resolver lands, the member's commits are already on the base, so its next
- * merge attempt is a no-op that closes it out with no human in the loop. The
- * backoff is long because the thing it is waiting for is another task's whole
- * lifecycle — a short one would just re-gate (and re-review) into the same
- * conflict every few minutes.
+ * resolver lands, the member's commits are already on the base, and
+ * driveFeature closes it out on the next pass (see landedByResolver) with no
+ * human in the loop. The backoff only matters while the resolver is still open
+ * or came back without the work, and it is long because the thing it is waiting
+ * for is another task's whole lifecycle — a short one would just re-gate (and
+ * re-review) into the same conflict every few minutes.
  */
 function handOffConflict(
   project: Project,
@@ -898,6 +929,37 @@ function handOffConflict(
       `closes itself out. Answering here takes it back by hand instead.`,
     { retryInMs: CONFLICT_HANDOFF_RETRY_MS }
   );
+}
+
+/**
+ * Is this member parked behind a conflict resolver that has finished, with
+ * nothing left on its own branch for the base to gain?
+ *
+ * Git cannot answer this alone, which is why the resolver's row is asked first.
+ * The sibling sweep fast-forwards an idle worktree the moment anything lands and
+ * moves its base_sha along, so a member whose commits a resolver merged and a
+ * task whose turn died before it wrote a line look identical afterwards: branch
+ * inside the base, base_sha at its tip, empty diff. The second one must keep
+ * failing NO-WORK. What tells them apart is that a resolver exists at all —
+ * handOffConflict only files one for a task that passed its gate and then could
+ * not merge.
+ *
+ * And the resolver's "done" is not believed without git: one that finished some
+ * other way leaves the member's commits off the base, and that member has to go
+ * back through the gate when its backoff elapses.
+ */
+async function landedByResolver(project: Project, members: Task[], t: Task): Promise<boolean> {
+  if (!t.blocked_reason || !t.gate_retry_at || !t.work_branch) return false;
+  const title = landResolutionTaskTitle(t.work_branch);
+  if (!members.some((r) => r.title === title && r.status === "done")) return false;
+  const s = await worktreeSyncStatus({
+    repoPath: project.repo_path,
+    worktreePath: t.worktree_path,
+    workBranch: t.work_branch,
+    baseBranch: taskBaseBranch(t, project),
+  });
+  // An empty baseTip means a branch is missing, which is not the same as landed.
+  return !!s.baseTip && s.ahead === 0 && !s.isDirty;
 }
 
 /**

@@ -832,6 +832,106 @@ describe("conflict hand-off", () => {
     expect(featureMembers(feature.id).some((m) => m.title.startsWith("Resolve: land"))).toBe(false);
   }, 60_000);
 
+  /**
+   * One member, out of retries, parked behind a resolver whose turn is `resolve`.
+   * The member's first gate is held while a conflicting commit is planted under
+   * it; any later gate of the member answers the way the real one does for a
+   * branch that is already on its base — an empty diff is NO-WORK, a failure.
+   */
+  async function handOff(
+    resolve: (resolver: { id: string; title: string; worktree_path: string }, member: { id: string }) => void
+  ) {
+    const { repo, project, feature, tasks } = await planFixture(1);
+    const t = tasks[0];
+    updateTask(t.id, { gate_attempts: AUTOPILOT_ATTEMPTS });
+    ensureAutopilot();
+    runTurnMock.mockImplementation(async function* (task: { id: string; title: string; worktree_path: string }) {
+      yield { type: "session", sessionId: `s-${task.id}` };
+      if (task.id === t.id) fs.writeFileSync(`${task.worktree_path}/${t.id}.txt`, "work\n");
+      else resolve(task, t);
+      yield { type: "assistant", content: "done" };
+      yield { type: "done", sessionId: `s-${task.id}` };
+    });
+
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const passed = { ok: true, feedback: "", testsRan: true, reviewRan: true };
+    let memberGates = 0;
+    gateMock.mockImplementation(async (task: { id: string }) => {
+      if (task.id !== t.id) return passed;
+      if (memberGates++ === 0) { await held; return passed; }
+      return { ok: false, feedback: "This task has no changes at all", testsRan: true, reviewRan: false };
+    });
+
+    const first = sweep(project.id);
+    await vi.waitFor(() => expect(gateMock).toHaveBeenCalled(), { timeout: 15_000 });
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "pipe" }).toString();
+    git("checkout", feature.branch);
+    fs.writeFileSync(`${repo}/${t.id}.txt`, "theirs\n");
+    git("add", "-A");
+    git("commit", "-m", "conflicting change");
+    git("checkout", "main");
+    release();
+    await first;
+
+    const resolverLanded = () =>
+      vi.waitFor(
+        async () => {
+          await sweep(project.id);
+          expect(featureMembers(feature.id).find((m) => m.title.startsWith("Resolve: land"))?.status).toBe("done");
+        },
+        { timeout: 30_000, interval: 250 }
+      );
+    return { project, feature, t, git, resolverLanded, memberGates: () => memberGates };
+  }
+
+  // Two members of one feature, 2026-12-11: each resolver merged, each member
+  // was un-parked half an hour later, gated on a diff its resolver had already
+  // landed, failed NO-WORK at 3/3 and blocked for a human.
+  it("closes the member out when its resolver lands, without gating it again", async () => {
+    const { project, feature, t, git, resolverLanded, memberGates } = await handOff((resolver, member) => {
+      // What the brief asks for: merge the member's branch, settle the conflict,
+      // leave the commit to the normal merge flow.
+      const wt = { cwd: resolver.worktree_path, stdio: "pipe" as const };
+      try {
+        execFileSync("git", ["merge", "--no-edit", resolver.title.slice("Resolve: land ".length)], wt);
+      } catch {}
+      fs.writeFileSync(`${resolver.worktree_path}/${member.id}.txt`, "resolved\n");
+    });
+    await resolverLanded();
+
+    // No backoff to wait out: the member is done on the pass after the merge.
+    await vi.waitFor(
+      async () => {
+        await sweep(project.id);
+        expect(getTask(t.id)!.status).toBe("done");
+      },
+      { timeout: 20_000, interval: 250 }
+    );
+    const closed = getTask(t.id)!;
+    expect(closed.blocked_reason).toBe("");
+    expect(closed.gate_retry_at).toBe(0);
+    expect(closed.gate_attempts).toBe(0);
+    expect(closed.merged_at).toBeGreaterThan(0);
+    expect(memberGates()).toBe(1);
+    expect(git("show", `${feature.branch}:${t.id}.txt`)).toBe("resolved\n");
+  }, 90_000);
+
+  it("leaves the member parked when its resolver finished without landing its branch", async () => {
+    // A resolver that did something else entirely: the member's commits are
+    // still nowhere on the feature branch, so "done" must not be believed.
+    const { project, t, resolverLanded } = await handOff((resolver) => {
+      fs.writeFileSync(`${resolver.worktree_path}/${resolver.id}.txt`, "unrelated\n");
+    });
+    await resolverLanded();
+    await sweep(project.id);
+
+    const still = getTask(t.id)!;
+    expect(still.status).not.toBe("done");
+    expect(still.blocked_reason).toMatch(/could not resolve it/i);
+    expect(still.gate_retry_at).toBeGreaterThan(Date.now());
+  }, 90_000);
+
   it("never files a resolver for a resolver — that is an unbounded task factory", () => {
     expect(isResolutionTask("Resolve: land orch/task-9")).toBe(true);
     expect(isResolutionTask("Add the settings page")).toBe(false);
