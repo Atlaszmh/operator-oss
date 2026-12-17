@@ -150,6 +150,7 @@ ENV NODE_ENV=production \
     ORCH_WORKTREES_DIR=/home/orch/worktrees \
     CLAUDE_CLI_PATH=/usr/local/bin/claude \
     CODEX_CLI_PATH=/usr/local/bin/codex \
+    CODEX_SANDBOX=danger-full-access \
     GEMINI_CLI_PATH=/usr/local/bin/gemini \
     GEMINI_CLI_NO_RELAUNCH=1 \
     DISABLE_AUTOUPDATER=1

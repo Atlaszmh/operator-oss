@@ -46,20 +46,22 @@ describe("buildDelegationGuidance", () => {
 
   it("gives a three-tier agent a destination for all four categories of work", () => {
     const g = buildDelegationGuidance(CODEX_CAPABILITIES);
-    expect(g).toContain("gpt-5.4-mini");
-    expect(g).toContain("gpt-5.4");
-    expect(g).toContain("gpt-5.5");
-    // No `standard` entry, so ordinary work folds UP onto heavy (5.4) rather
-    // than collecting on the frontier model.
-    const heavyLine = g.split("\n").find((l) => l.includes("`gpt-5.4`"))!;
+    expect(g).toContain("gpt-6-luna");
+    expect(g).toContain("gpt-6.2-sol");
+    expect(g).toContain("gpt-6.3-astra");
+    // No `standard` entry, so ordinary work folds UP onto heavy (6.2 Sol)
+    // rather than collecting on the frontier model.
+    const heavyLine = g.split("\n").find((l) => l.includes("`gpt-6.2-sol`"))!;
     expect(heavyLine).toContain("ordinary feature work");
     expect(heavyLine).toContain("multi-file refactors");
-    const maxLine = g.split("\n").find((l) => l.includes("`gpt-5.5`"))!;
+    const maxLine = g.split("\n").find((l) => l.includes("`gpt-6.3-astra`"))!;
     expect(maxLine).toContain("whole-codebase reasoning");
     expect(maxLine).not.toContain("ordinary feature work");
-    // Pinned previous versions are picker-only, same rule as Claude's.
-    expect(g).not.toContain("gpt-5.3-codex");
-    expect(g).not.toContain("gpt-5.2");
+    // A specialist (Terra) and the previous versions are picker-only, same
+    // rule as Claude's pinned entries.
+    expect(g).not.toContain("gpt-6.1-terra");
+    expect(g).not.toContain("gpt-6.2-astra");
+    expect(g).not.toContain("gpt-6-sol");
   });
 
   it("names the lowest and highest reasoning presets", () => {

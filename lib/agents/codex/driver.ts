@@ -24,7 +24,7 @@ import type { Project, Task, StreamEvent } from "../../types";
 import type { AgentDriver } from "../types";
 import { CODEX_CAPABILITIES } from "./capabilities";
 import { getSetting } from "../../store";
-import { CODEX_CLI_PATH, INTERNAL_BASE_URL, ORCH_MCP_SCRIPT } from "../../config";
+import { CODEX_CLI_PATH, CODEX_SANDBOX, INTERNAL_BASE_URL, ORCH_MCP_SCRIPT, type CodexSandbox } from "../../config";
 import { buildProjectContext } from "../shared";
 import { mapThreadEvent, newState } from "./events";
 import { resolveCodexModel } from "./pricing";
@@ -60,9 +60,10 @@ function orchestratorMcpConfig(project: Project, task: Task): CodexOptions["conf
 
 // Reasoning preset → codex model_reasoning_effort. null / unknown = inherit
 // codex's default (no override, i.e. the preset's default_reasoning_level —
-// "medium" on every current model).
+// "low" on most of the 6.x line, "medium" on the rest).
 //
-// Every model preset in the bundled CLI supports exactly low|medium|high|xhigh.
+// Every model the picker offers supports low|medium|high|xhigh (most add a
+// "max" above them, which no preset sends).
 // "minimal" still typechecks (the SDK type allows it) but the API 400s the
 // whole turn ("tools cannot be used with reasoning.effort 'minimal'"), so it
 // must never be sent — codex has no true "off"; "low" is its floor. The scale
@@ -88,9 +89,16 @@ type RunControls = { sandboxMode: SandboxMode; approvalPolicy: ApprovalMode; net
 // bypassPermissions: write within the workspace, run commands and reach the
 // network without approvals — safe because tasks run in isolated worktrees /
 // a hardened container. "plan" runs read-only so codex proposes without editing.
-function runControls(mode: string | null): RunControls {
+//
+// `sandbox` is the instance's CODEX_SANDBOX (lib/config.ts): codex's own
+// workspace sandbox by default, off where the container is the boundary and
+// that sandbox cannot start. It never widens "plan" — which means that on such
+// an instance a plan-mode turn can still answer but cannot run a command, not
+// even to read: its read-only sandbox is the same bubblewrap the container
+// refuses. Exported for tests (tests/codexReasoning.test.ts).
+export function runControls(mode: string | null, sandbox: CodexSandbox = CODEX_SANDBOX): RunControls {
   if (mode === "plan") return { sandboxMode: "read-only", approvalPolicy: "never", networkAccessEnabled: false };
-  return { sandboxMode: "workspace-write", approvalPolicy: "never", networkAccessEnabled: true };
+  return { sandboxMode: sandbox, approvalPolicy: "never", networkAccessEnabled: true };
 }
 
 /**

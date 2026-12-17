@@ -383,12 +383,12 @@ describe("codex driver contract through the runner", () => {
 
     // Token usage persisted from turn.completed, with cost_usd ESTIMATED from
     // the fixture's token counts at the default model's published API prices
-    // ((39612−30848)×$5.00 + 30848×$0.50 + 119×$30, per 1M) — this is what
-    // populates the task cost chip and Insights for Codex tasks.
+    // (6.3 Astra: (39612−30848)×$8.00 + 30848×$0.40 + 119×$40, per 1M) — this
+    // is what populates the task cost chip and Insights for Codex tasks.
     const taskUsage = getTaskUsage(task.id)!;
     expect(taskUsage).toMatchObject({ turns: 1 });
     expect(taskUsage.total_tokens).toBeGreaterThan(0);
-    expect(taskUsage.cost_usd).toBeCloseTo(0.062814, 6);
+    expect(taskUsage.cost_usd).toBeCloseTo(0.0872112, 6);
 
     // The driver reports the model it resolved (task.model null → the CLI
     // default), persisted for the badge and the Insights provider panel.

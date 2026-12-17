@@ -78,7 +78,10 @@ mcp_tool_call / web_search / todo_list / reasoning → tool + tool_result; `turn
 usage → tokens plus an **estimated** `cost_usd`) into the `StreamEvent` contract.
 
 Run controls map our permission modes to codex's sandbox/approval policy
-(bypassPermissions → workspace-write + approvals-never; plan → read-only); reasoning
+(bypassPermissions → approvals-never in the instance's `CODEX_SANDBOX`: codex's own
+`workspace-write` sandbox by default, `danger-full-access` in the Docker image, whose
+hardening stops that sandbox from starting so the container is the boundary instead;
+plan → read-only, which on such an instance can answer but not run a command); reasoning
 presets map to `model_reasoning_effort`. Capabilities declare `supportsMcpTools: true` (the
 orchestrator's tools reach codex through the portable stdio MCP bridge below, registered
 per turn with a ~1-day `tool_timeout_sec` so a parked ask survives),

@@ -9,13 +9,30 @@
 import type { TurnUsage } from "../../types";
 
 // Published API prices in USD per 1M tokens (developers.openai.com/api/docs/
-// pricing). Cached input is OpenAI's standard 90% discount on input. Matched
-// by longest prefix so dated/suffixed model ids ("gpt-5.4-mini-…") hit their
-// family row; keep more-specific prefixes above shorter ones — "gpt-5.4-mini"
-// MUST sit above "gpt-5.4", and the bare "gpt-5" catch-all stays last.
-// Retired models keep their rows: historical turns still price against the
-// model they actually ran on, even once the picker stops offering it.
+// pricing, standard tier). Cached input is the page's own figure per model —
+// a 90% discount on the 5.x line, 95% on most of 6.x, so it is listed, never
+// derived. Matched by FIRST matching prefix so dated/suffixed model ids
+// ("gpt-5.4-mini-…") hit their family row; keep more-specific prefixes above
+// shorter ones — "gpt-5.4-mini" MUST sit above "gpt-5.4", and the bare "gpt-5"
+// catch-all stays last. Retired models keep their rows: historical turns still
+// price against the model they actually ran on, even once the picker stops
+// offering it.
+// ponytail: the 6.x rows are the short-context rates. The page bills a whole
+// request at a higher "long" rate once its input passes 272k tokens, which
+// only the 500k-window models (6.2/6.1 Sol, 6.1 Terra) can reach; such a turn
+// is under-estimated here. Add a second rate per row if that estimate matters.
 const PRICES: { prefix: string; input: number; cachedInput: number; output: number }[] = [
+  { prefix: "gpt-6.3-astra", input: 8.0, cachedInput: 0.4, output: 40.0 },
+  { prefix: "gpt-6.2-astra", input: 8.0, cachedInput: 0.4, output: 40.0 },
+  { prefix: "gpt-6.2-sol", input: 2.0, cachedInput: 0.1, output: 10.0 },
+  { prefix: "gpt-6.1-terra", input: 1.0, cachedInput: 0.05, output: 5.0 },
+  { prefix: "gpt-6.1-sol", input: 2.0, cachedInput: 0.1, output: 10.0 },
+  { prefix: "gpt-6-astra", input: 10.0, cachedInput: 1.0, output: 50.0 },
+  { prefix: "gpt-6-sol", input: 2.0, cachedInput: 0.2, output: 10.0 },
+  { prefix: "gpt-6-luna", input: 0.1, cachedInput: 0.01, output: 0.5 },
+  { prefix: "gpt-5.6-sol", input: 5.0, cachedInput: 0.5, output: 30.0 },
+  { prefix: "gpt-5.6-terra", input: 2.0, cachedInput: 0.2, output: 12.0 },
+  { prefix: "gpt-5.6-luna", input: 0.2, cachedInput: 0.02, output: 1.2 },
   { prefix: "gpt-5.5", input: 5.0, cachedInput: 0.5, output: 30.0 },
   { prefix: "gpt-5.4-mini", input: 0.75, cachedInput: 0.075, output: 4.5 },
   { prefix: "gpt-5.4", input: 2.5, cachedInput: 0.25, output: 15.0 },
@@ -33,10 +50,11 @@ const PRICES: { prefix: string; input: number; cachedInput: number; output: numb
 // The codex CLI's own default model, assumed when a task doesn't pick one
 // (tasks.model = null → we omit the model override and the CLI runs its
 // default). Used to resolve pricing and the resolved-model badge; bump when
-// upstream changes its default. Verify against the CLI's preset table rather
-// than guessing: the default is the preset the `/model` menu marks "(default)"
-// — equivalently, `priority: 0`.
-export const DEFAULT_CODEX_MODEL = "gpt-5.5";
+// upstream changes its default. Verify against the CLI rather than guessing:
+// the default is the `model:` line a bare `codex exec` prints in its run
+// header — equivalently, the catalog's lowest `priority` (read off codex-cli
+// 0.178.0 on 2026-12-17).
+export const DEFAULT_CODEX_MODEL = "gpt-6.3-astra";
 
 /** The model a codex turn effectively runs: the task's choice, else the CLI default. */
 export function resolveCodexModel(taskModel: string | null | undefined): string {

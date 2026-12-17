@@ -28,11 +28,15 @@ describe("modelLabel", () => {
   });
 
   it("falls back to capability labels for ids with no version shape", () => {
-    expect(modelLabel("gpt-5.5", CODEX_CAPABILITIES)).toBe("GPT-5.5");
-    expect(modelLabel("gpt-5.3-codex", CODEX_CAPABILITIES)).toBe("GPT-5.3 Codex");
-    // "gpt-5.4-mini" also contains "gpt-5.4" — longest-first matching must not
-    // let the shorter value shadow the more specific one.
-    expect(modelLabel("gpt-5.4-mini", CODEX_CAPABILITIES)).toBe("GPT-5.4 Mini");
+    expect(modelLabel("gpt-6.3-astra", CODEX_CAPABILITIES)).toBe("GPT-6.3-Astra");
+    expect(modelLabel("gpt-6.1-terra", CODEX_CAPABILITIES)).toBe("GPT-6.1 Terra");
+    // A dated id still reads as its model.
+    expect(modelLabel("gpt-6.2-sol-2026-11-01", CODEX_CAPABILITIES)).toBe("GPT-6.2-Sol");
+    // "gpt-x-mini" also contains "gpt-x" — longest-first matching must not let
+    // the shorter value shadow the more specific one. (No two current codex
+    // values nest like that, so the pair is made up here.)
+    const nested = { ...CODEX_CAPABILITIES, models: [{ value: "gpt-x", label: "X", sub: "", contextWindow: 1 }, { value: "gpt-x-mini", label: "X Mini", sub: "", contextWindow: 1 }] };
+    expect(modelLabel("gpt-x-mini", nested)).toBe("X Mini");
     expect(modelLabel("gemini-3.1-pro-preview", GEMINI_CAPABILITIES)).toBe("Gemini 3.1 Pro");
     expect(modelLabel("gemini-3.5-flash-lite", GEMINI_CAPABILITIES)).toBe("Gemini 3.5 Flash-Lite");
     expect(modelLabel("gemini-3-pro", GEMINI_CAPABILITIES)).toBe("Gemini 3 Pro");

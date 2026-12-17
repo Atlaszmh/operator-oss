@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ThreadEvent } from "@openai/codex-sdk";
 import { mapThreadEvent, newState } from "@/lib/agents/codex/events";
 import { estimateCostUsd, resolveCodexModel, DEFAULT_CODEX_MODEL } from "@/lib/agents/codex/pricing";
+import { CODEX_CAPABILITIES } from "@/lib/agents/codex/capabilities";
 import type { StreamEvent } from "@/lib/types";
 
 // The Codex event-mapping unit test. Feeds recorded codex `codex exec
@@ -62,7 +63,7 @@ describe("codex event mapping", () => {
     // turn.completed → one usage event: tokens from usage, reasoning folded
     // into output, cache_read from cached_input_tokens, and cost_usd ESTIMATED
     // from the token counts at the default model's published API prices
-    // ((39612−30848)×$5.00 + 30848×$0.50 + 119×$30, per 1M).
+    // (6.3 Astra: (39612−30848)×$8.00 + 30848×$0.40 + 119×$40, per 1M).
     const usage = byType(evs, "usage") as Extract<StreamEvent, { type: "usage" }>[];
     expect(usage).toHaveLength(1);
     expect(usage[0].usage).toMatchObject({
@@ -71,7 +72,7 @@ describe("codex event mapping", () => {
       cache_read_tokens: 30848,
       cache_creation_tokens: 0,
     });
-    expect(usage[0].usage.cost_usd).toBeCloseTo(0.062814, 6);
+    expect(usage[0].usage.cost_usd).toBeCloseTo(0.0872112, 6);
 
     // No EMPTY sentinel leaks through, and every tool id is emitted at most once.
     expect(evs.some((e) => e.type === "notice")).toBe(false);
@@ -157,6 +158,21 @@ describe("codex cost estimation", () => {
     expect(estimateCostUsd("gpt-5.1-codex-max", usage)).toBeCloseTo(1.8, 10);
     // Mini: 600k×$0.25 + 400k×$0.025 + 100k×$2 per 1M = 0.15 + 0.01 + 0.20.
     expect(estimateCostUsd("gpt-5.1-codex-mini", usage)).toBeCloseTo(0.36, 10);
+    // The current family. 6.2 Sol: 600k×$2 + 400k×$0.10 + 100k×$10 per 1M.
+    expect(estimateCostUsd("gpt-6.2-sol", usage)).toBeCloseTo(1.2 + 0.04 + 1.0, 10);
+    // 6 Luna: 600k×$0.10 + 400k×$0.01 + 100k×$0.50 per 1M.
+    expect(estimateCostUsd("gpt-6-luna", usage)).toBeCloseTo(0.06 + 0.004 + 0.05, 10);
+    // "gpt-6-sol" and "gpt-6.2-sol" are different models at different cached
+    // rates — neither row may stand in for the other.
+    expect(estimateCostUsd("gpt-6-sol", usage)).toBeCloseTo(1.2 + 0.08 + 1.0, 10);
+  });
+
+  it("offers and prices the model it assumes when a task picks none", () => {
+    // The default is the CLI's own (its run header's `model:`); a default the
+    // picker no longer lists means the list, the prices or both have gone stale.
+    expect(CODEX_CAPABILITIES.models.map((m) => m.value)).toContain(DEFAULT_CODEX_MODEL);
+    // 6.3 Astra: 600k×$8 + 400k×$0.40 + 100k×$40 per 1M.
+    expect(estimateCostUsd(DEFAULT_CODEX_MODEL, usage)).toBeCloseTo(4.8 + 0.16 + 4.0, 10);
   });
 
   it("prefix-matches dated ids and falls back to the default family for unknown models", () => {

@@ -39,6 +39,31 @@ export const CLAUDE_CLI_PATH =
 export const CODEX_CLI_PATH = process.env.CODEX_CLI_PATH || "";
 
 /**
+ * The sandbox a Codex task's commands run in (codex's own `sandbox_mode`).
+ *
+ * `workspace-write` (the default) is codex's sandbox: commands may write inside
+ * the task's worktree and nowhere else. On Linux it is bubblewrap, which needs
+ * to create a user namespace — and a hardened container (`cap_drop: ALL`,
+ * `no-new-privileges`, docker's default seccomp profile) refuses that, so every
+ * command a Codex task runs there fails before it starts ("bwrap: No
+ * permissions to create a new namespace"; codex-cli 0.178.0, which has no
+ * other Linux sandbox left to fall back to).
+ *
+ * `danger-full-access` turns codex's sandbox off. Only for an instance whose
+ * CONTAINER is the boundary — the same boundary Claude tasks already run
+ * against with `bypassPermissions` — because a Codex task can then reach
+ * everything the container user can: other projects' clones, the app's
+ * database, the agents' logins. The Docker image sets it; a bare `npm run dev`
+ * on someone's own machine keeps the sandbox.
+ *
+ * Read strictly: any value but that exact one leaves the sandbox on.
+ */
+export type CodexSandbox = "workspace-write" | "danger-full-access";
+export const parseCodexSandbox = (v: string | undefined): CodexSandbox =>
+  v === "danger-full-access" ? v : "workspace-write";
+export const CODEX_SANDBOX = parseCodexSandbox(process.env.CODEX_SANDBOX);
+
+/**
  * Path to the `gemini` binary the Gemini driver drives (@google/gemini-cli).
  * Empty = fall back to `gemini` on PATH (installed globally in the Docker image)
  * or local node_modules/.bin/gemini. Set this to pin a specific binary when PATH
