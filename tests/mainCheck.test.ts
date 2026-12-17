@@ -13,7 +13,7 @@ async function project(testCommand: string) {
 // The check runs in the background; wait for its verdict line on the timeline.
 async function verdict(projectId: string, nth = 1): Promise<string> {
   for (let i = 0; i < 300; i++) {
-    const lines = recentTraces().filter((l) => /^MAIN-CHECK-(GREEN|RED|ERROR)/.test(l.msg) && l.msg.includes(projectId));
+    const lines = recentTraces().filter((l) => /^MAIN-CHECK-(GREEN|RED|TIMEOUT|ERROR)/.test(l.msg) && l.msg.includes(projectId));
     if (lines.length >= nth) return lines[nth - 1].msg;
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -37,6 +37,15 @@ describe("the full suite on main after a ship", () => {
     const p = await project("exit 0");
     scheduleMainCheck(p, "Tide tables");
     expect(await verdict(p.id)).toMatch(/^MAIN-CHECK-GREEN/);
+    expect(listFeatures(p.id)).toHaveLength(0);
+  }, 30_000);
+
+  // A suite cut off by the clock has not failed a test. Its output carries the
+  // runner's own "killed" line, which is all the check goes by.
+  it("files nothing when the run was killed at the time limit", async () => {
+    const p = await project(`echo "[gate] the test command exceeded 5s and was killed"; exit 1`);
+    scheduleMainCheck(p, "Tide tables");
+    expect(await verdict(p.id)).toMatch(/^MAIN-CHECK-TIMEOUT/);
     expect(listFeatures(p.id)).toHaveLength(0);
   }, 30_000);
 

@@ -86,6 +86,7 @@ services:
       ORCH_AUTOPILOT_CONCURRENCY: ${ORCH_AUTOPILOT_CONCURRENCY:-}
       ORCH_AUTOPILOT_ATTEMPTS: ${ORCH_AUTOPILOT_ATTEMPTS:-}
       ORCH_GATE_TEST_TIMEOUT_MS: ${ORCH_GATE_TEST_TIMEOUT_MS:-}
+      ORCH_MAIN_CHECK_TIMEOUT_MS: ${ORCH_MAIN_CHECK_TIMEOUT_MS:-}
       # Heartbeat cadence for the safety sweep (server.js reads this directly;
       # it was documented in .env.example but never forwarded here, so setting
       # it in .env was silently inert in Docker).

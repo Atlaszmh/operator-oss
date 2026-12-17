@@ -148,6 +148,15 @@ export const GATE_TEST_TIMEOUT_MS = process.env.ORCH_GATE_TEST_TIMEOUT_MS
   : 10 * 60 * 1000;
 
 /**
+ * The same, for the after-ship check on the project branch (lib/mainCheck.ts).
+ * Longer, because nothing waits on that run: it shares the machine with every
+ * gate, and a full suite cut off at the gate's limit says nothing. (90 minutes.)
+ */
+export const MAIN_CHECK_TIMEOUT_MS = process.env.ORCH_MAIN_CHECK_TIMEOUT_MS
+  ? Number(process.env.ORCH_MAIN_CHECK_TIMEOUT_MS)
+  : 90 * 60 * 1000;
+
+/**
  * The public origin the app is served from (e.g. https://orch.example.com when
  * behind a tunnel/reverse proxy). Used by the client to build absolute
  * ws(s):// URLs. Empty = same-origin via window.location, which is correct for

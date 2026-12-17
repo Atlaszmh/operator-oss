@@ -9,12 +9,13 @@
 // One run per project at a time. Ships that land while it runs are folded into
 // one more run on the newest tip, which names every feature shipped since the
 // last finished check. Red files a "Fix main" feature with one fix task and arms
-// it, the same way a red feature gate files its own fix. Never throws: a ship
-// must not learn that its follow-up check had trouble.
+// it, the same way a red feature gate files its own fix. A run killed at its
+// time limit files nothing. Never throws: a ship must not learn that its
+// follow-up check had trouble.
 
 import { getProject, listFeatures, createFeature, createTask } from "./store";
 import { withTempWorktree, cleanTreeSha } from "./git";
-import { runTestsIn, type TestRun } from "./gates";
+import { runTestsIn, timedOut, type TestRun } from "./gates";
 import { trace, traceWarn, secs } from "./trace";
 import type { Project } from "./types";
 
@@ -63,6 +64,13 @@ async function checkOnce(projectId: string, shipped: string[]): Promise<void> {
   }));
   if (!run.ran || run.ok) {
     trace("main-check", `MAIN-CHECK-GREEN project=${project.id} ${project.branch} in ${secs(t0)}${run.cached ? " (cached)" : ""}`);
+    return;
+  }
+  // Killed at the time limit: the suite did not finish, which is not a failing
+  // test. Filing a fix for it sent agents hunting a bug that was not there
+  // (BSG, 2026-12-17: a busy machine, and a night of self-filed speed-up work).
+  if (timedOut(run)) {
+    traceWarn("main-check", `MAIN-CHECK-TIMEOUT project=${project.id} ${project.branch} in ${secs(t0)} after ${after} — did not finish, nothing filed`);
     return;
   }
   const filed = await fileMainFix(project, shipped, run, sha ?? "");

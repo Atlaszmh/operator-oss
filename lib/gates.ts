@@ -16,7 +16,7 @@ import { reviewTask } from "./agents/oneshots";
 import { buildReviewPrompt, parseVerdict, clip, extractNoChangesClaim } from "./agents/shared";
 import { listMessages } from "./store";
 import { resolveFeatures } from "./features";
-import { GATE_TEST_TIMEOUT_MS } from "./config";
+import { GATE_TEST_TIMEOUT_MS, MAIN_CHECK_TIMEOUT_MS } from "./config";
 import type { Feature, GateVerdict, Project, Task } from "./types";
 import { trace, traceWarn, secs } from "./trace";
 import { whileTesting } from "./liveWork";
@@ -126,13 +126,17 @@ export async function runTestsIn(project: Project, dir: string, who?: string): P
   const result = await (who ? whileTesting(who, () => spawnTests(cmd, dir, project, scope)) : spawnTests(cmd, dir, project, scope));
   // Only a run that actually completed is worth remembering — a suite killed by
   // the timeout says nothing repeatable about the tree.
-  if (key && !/exceeded .* and was killed/.test(result.output)) {
+  if (key && !timedOut(result)) {
     rememberTestRun(key, { ok: result.ok, output: result.output, failures: result.failures });
   }
   return result;
 }
 
+/** Was this run killed at the time limit? Then it says nothing about the tree: not green, and not red either. */
+export const timedOut = (run: { output: string }): boolean => /exceeded .* and was killed/.test(run.output);
+
 function spawnTests(cmd: string, dir: string, project: Project, scope: string): Promise<TestRun> {
+  const limit = scope === "main" ? MAIN_CHECK_TIMEOUT_MS : GATE_TEST_TIMEOUT_MS;
   return new Promise<TestRun>((resolveRun) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -205,8 +209,8 @@ function spawnTests(cmd: string, dir: string, project: Project, scope: string): 
           child.kill("SIGKILL");
         } catch {}
       }
-      settle(false, `${out}\n[gate] the test command exceeded ${Math.round(GATE_TEST_TIMEOUT_MS / 1000)}s and was killed`);
-    }, GATE_TEST_TIMEOUT_MS);
+      settle(false, `${out}\n[gate] the test command exceeded ${Math.round(limit / 1000)}s and was killed`);
+    }, limit);
 
     child.on("error", (e) => settle(false, `${out}\n[gate] could not run the test command: ${e.message}`));
     child.on("close", (code) => settle(code === 0, out));
